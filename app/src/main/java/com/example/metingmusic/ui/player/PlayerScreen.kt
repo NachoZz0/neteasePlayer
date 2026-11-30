@@ -130,6 +130,9 @@ fun PlayerScreen(
     /** 歌词 / 封面 视图。状态提到上层，关掉播放页再打开还能保持。 */
     coverMode: Boolean,
     onCoverModeChange: (Boolean) -> Unit,
+    /** 封面锁定：锁住后点封面不再切视图。状态提到上层，关掉播放页也不会丢。 */
+    locked: Boolean,
+    onLockedChange: (Boolean) -> Unit,
     onDownload: () -> Unit,
     onShare: () -> Unit,
     onSleepTimer: () -> Unit
@@ -139,8 +142,7 @@ fun PlayerScreen(
 
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableFloatStateOf(0f) }
-    // 锁住后点封面不再切视图
-    var locked by remember { mutableStateOf(false) }
+
 
     LaunchedEffect(progress.positionMs, isSeeking) {
         if (isSeeking == 0f) sliderPosition = progress.positionMs.toFloat()
@@ -196,7 +198,7 @@ fun PlayerScreen(
                     onCoverClick = {
                         if (song != null && !locked) onCoverModeChange(true)
                     },
-                    onToggleLock = { locked = !locked },
+                    onToggleLock = { onLockedChange(!locked) },
                     onOpenMenu = onOpenMenu,
                     onBack = onBack,
                     modifier = Modifier.statusBarsPadding()
@@ -289,7 +291,11 @@ fun PlayerScreen(
                 }
 
                 // 封面模式：把二级菜单里最常用的三个直接放到最底部
-                if (coverMode && song != null) {
+                AnimatedVisibility(
+                    visible = coverMode && song != null,
+                    enter = fadeIn(tween(220)) + slideInVertically { it / 2 },
+                    exit = fadeOut(tween(160)) + slideOutVertically { it / 2 }
+                ) {
                     QuickActionsRow(
                         onDownload = onDownload,
                         onShare = onShare,
@@ -426,13 +432,15 @@ private fun TopBar(
             }
         }
 
-        // 二级菜单入口固定在右上角
-        IconButton(onClick = onOpenMenu) {
-            Icon(
-                Icons.Default.MoreHoriz,
-                contentDescription = "更多功能",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+        // 二级菜单入口：封面模式才放右上角，歌词模式用底部那个，避免重复
+        if (!showSongInfo) {
+            IconButton(onClick = onOpenMenu) {
+                Icon(
+                    Icons.Default.MoreHoriz,
+                    contentDescription = "更多功能",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -448,14 +456,13 @@ private fun QuickActionsRow(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(bottom = 8.dp),
-        horizontalArrangement = Arrangement.Center,
+            .padding(horizontal = 40.dp, vertical = 6.dp),
+        // 左中右均分，图标之间不留文字
+        horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         QuickAction(Icons.Default.Download, "下载", onDownload)
-        Spacer(Modifier.width(24.dp))
         QuickAction(Icons.Default.Share, "分享", onShare)
-        Spacer(Modifier.width(24.dp))
         QuickAction(Icons.Default.Timer, "定时", onSleepTimer)
     }
 }
@@ -466,24 +473,19 @@ private fun QuickAction(
     label: String,
     onClick: () -> Unit
 ) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
+    // 只留图标，文字靠 contentDescription 给无障碍
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
+            .size(44.dp)
+            .clip(CircleShape)
             .clickableNoRipple(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Icon(
             icon,
             contentDescription = label,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(21.dp)
-        )
-        Spacer(Modifier.height(3.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            modifier = Modifier.size(23.dp)
         )
     }
 }

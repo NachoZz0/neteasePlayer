@@ -327,6 +327,8 @@ private fun MusicApp(
     var coverMode by remember {
         mutableStateOf(appearance.defaultPlayerView == "cover")
     }
+    // 封面锁定：同样放在会话级，关掉播放页再打开仍然锁着
+    var coverLocked by remember { mutableStateOf(false) }
 
     // 打开播放页时先收掉输入法并清焦点。
     // 否则从歌单搜索框直接进播放页，键盘还占着下半屏，播放页会按「被键盘压缩」的
@@ -822,6 +824,8 @@ private fun MusicApp(
                 state = state,
                 coverMode = coverMode,
                 onCoverModeChange = { coverMode = it },
+                locked = coverLocked,
+                onLockedChange = { coverLocked = it },
                 onDownload = controller::downloadCurrent,
                 onShare = {
                     val song = state.currentSong

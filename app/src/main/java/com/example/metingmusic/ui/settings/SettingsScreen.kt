@@ -76,6 +76,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.ui.text.style.TextAlign
 
 /** 检查更新的界面状态。 */
 sealed interface UpdateUiState {
@@ -470,7 +475,7 @@ private fun PlayerSettingsPage(
 
         item {
             SectionHeader(icon = Icons.Default.HighQuality, title = "音质")
-            ChoiceRow(
+            DropdownRow(
                 options = listOf(
                     "128" to "128K",
                     "192" to "192K",
@@ -548,10 +553,10 @@ private fun PlayerSettingsPage(
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 8.dp)
             )
-            ChoiceRow(
+            DropdownRow(
                 options = listOf(
                     "lyrics" to "歌词",
-                    "cover" to "封面"
+                    "cover" to "封面（MP3 风格）"
                 ),
                 selected = if (appearance.defaultPlayerView == "cover") "cover" else "lyrics",
                 onSelect = onDefaultPlayerViewChange
@@ -576,6 +581,46 @@ private fun PlayerSettingsPage(
 }
 
 // ---------------------------------------------------------------- 播放设置
+
+/** 下拉选择：用于音质、默认播放页面这类选项较多的设置。 */
+@Composable
+private fun DropdownRow(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = options.firstOrNull { it.first == selected }?.second ?: selected
+    Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp)
+        ) {
+            Text(
+                text = label,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.Start,
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false }
+        ) {
+            options.forEach { (value, text) ->
+                DropdownMenuItem(
+                    text = { Text(text) },
+                    onClick = {
+                        onSelect(value)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
 
 /** 一排胶囊选项，用于「播放页样式」「默认音质」这类单选。 */
 @Composable
