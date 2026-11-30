@@ -1,10 +1,18 @@
 package com.example.metingmusic.ui.player
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -121,9 +129,15 @@ fun PlayerScreen(
 
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableFloatStateOf(0f) }
+    var coverMode by remember { mutableStateOf(false) }
 
     LaunchedEffect(progress.positionMs, isSeeking) {
         if (isSeeking == 0f) sliderPosition = progress.positionMs.toFloat()
+    }
+
+    // 切到空队列时自动退出封面放大模式
+    LaunchedEffect(song == null) {
+        if (song == null) coverMode = false
     }
 
     Box(
@@ -152,63 +166,109 @@ fun PlayerScreen(
         )
 
 
-        Column(modifier = Modifier.fillMaxSize()) {
-            // ---- 顶栏（状态栏避让，否则会被时间和状态图标盖住）
-            TopBar(
-                state = state,
-                onBack = onBack,
-                modifier = Modifier.statusBarsPadding()
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val coverSize = minOf(maxWidth * 0.62f, maxHeight * 0.30f).coerceIn(170.dp, 260.dp)
+            val mp3BottomGap by animateDpAsState(
+                targetValue = if (coverMode && song != null) {
+                    (maxHeight * 0.08f).coerceIn(24.dp, 72.dp)
+                } else 0.dp,
+                animationSpec = tween(340),
+                label = "mp3-controls-lift"
             )
 
-            // ---- 中部：歌词（主视觉）
-            Box(modifier = Modifier.weight(1f)) {
-                if (song == null) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "还没有正在播放的歌曲",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            Column(modifier = Modifier.fillMaxSize()) {
+                // ---- 顶栏（状态栏避让，否则会被时间和状态图标盖住）
+                TopBar(
+                    state = state,
+                    showSongInfo = !coverMode || song == null,
+                    onCoverClick = { if (song != null) coverMode = !coverMode },
+                    onBack = onBack,
+                    modifier = Modifier.statusBarsPadding()
+                )
+
+                // ---- 中部：歌词视图 <-> MP3 大封面视图切换
+                Box(modifier = Modifier.weight(1f)) {
+                    if (song == null) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "还没有正在播放的歌曲",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        AnimatedContent(
+                            targetState = coverMode,
+                            transitionSpec = {
+                                if (targetState) {
+                                    (fadeIn(tween(320)) + scaleIn(
+                                        initialScale = 0.86f,
+                                        animationSpec = tween(340)
+                                    )) togetherWith fadeOut(tween(200))
+                                } else {
+                                    fadeIn(tween(300)) togetherWith (fadeOut(tween(220)) + scaleOut(
+                                        targetScale = 0.88f,
+                                        animationSpec = tween(220)
+                                    ))
+                                }
+                            },
+                            label = "player-center-mode"
+                        ) { isCover ->
+                            if (isCover) {
+                                CoverShowcaseView(
+                                    songName = song.name,
+                                    artist = song.artist,
+                                    picUrl = song.pic,
+                                    coverSize = coverSize,
+                                    onCoverClick = { coverMode = false }
+                                )
+                            } else {
+                                LyricsView(
+                                    lyrics = state.lyrics,
+                                    positionMs = progress.positionMs,
+                                    onSeek = onSeek
+                                )
+                            }
+                        }
                     }
-                } else {
-                    LyricsView(
-                        lyrics = state.lyrics,
-                        positionMs = progress.positionMs,
-                        onSeek = onSeek
+                }
+
+                if (song != null) {
+                    BottomControls(
+                        state = state,
+                        coverMode = coverMode,
+                        // 播放器拿不到时长（duration=0）时用歌词最后一句 + 4s 兜底。
+                        // 但兜底值可能比当前播放位置还小（纯音乐、歌词只有一句），
+                        // 那样进度条会顶到最右、时间显示还会「总时长比已播短」，
+                        // 所以再和「当前位置 + 1s」取大。
+                        durationMs = progress.durationMs.takeIf { it > 0L }
+                            ?: maxOf(
+                                state.lyrics.lastOrNull()?.timeMs?.plus(4_000L) ?: 0L,
+                                progress.positionMs + 1_000L,
+                                // 完全不知道时长时（部分流媒体源不上报）按 4 分钟估，
+                                // 否则进度条会一直顶在最右边，看着像播放完了
+                                240_000L
+                            ),
+                        sliderPosition = sliderPosition,
+                        onSliderChange = {
+                            sliderPosition = it
+                            isSeeking = 1f
+                        },
+                        onSliderFinished = {
+                            onSeek(sliderPosition.toLong())
+                            isSeeking = 0f
+                        },
+                        onTogglePlay = onTogglePlay,
+                        onNext = onNext,
+                        onPrevious = onPrevious,
+                        onCyclePlayMode = onCyclePlayMode,
+                        onOpenQueue = onOpenQueue,
+                        onOpenMenu = onOpenMenu
                     )
                 }
-            }
 
-            if (song != null) {
-                BottomControls(
-                    state = state,
-                    // 播放器拿不到时长（duration=0）时用歌词最后一句 + 4s 兜底。
-                    // 但兜底值可能比当前播放位置还小（纯音乐、歌词只有一句），
-                    // 那样进度条会顶到最右、时间显示还会「总时长比已播短」，
-                    // 所以再和「当前位置 + 1s」取大。
-                    durationMs = progress.durationMs.takeIf { it > 0L }
-                        ?: maxOf(
-                            state.lyrics.lastOrNull()?.timeMs?.plus(4_000L) ?: 0L,
-                            progress.positionMs + 1_000L,
-                            // 完全不知道时长时（部分流媒体源不上报）按 4 分钟估，
-                            // 否则进度条会一直顶在最右边，看着像播放完了
-                            240_000L
-                        ),
-                    sliderPosition = sliderPosition,
-                    onSliderChange = {
-                        sliderPosition = it
-                        isSeeking = 1f
-                    },
-                    onSliderFinished = {
-                        onSeek(sliderPosition.toLong())
-                        isSeeking = 0f
-                    },
-                    onTogglePlay = onTogglePlay,
-                    onNext = onNext,
-                    onPrevious = onPrevious,
-                    onCyclePlayMode = onCyclePlayMode,
-                    onOpenQueue = onOpenQueue,
-                    onOpenMenu = onOpenMenu
-                )
+                if (mp3BottomGap > 0.dp) {
+                    Spacer(Modifier.height(mp3BottomGap))
+                }
             }
         }
 
@@ -238,6 +298,8 @@ fun PlayerScreen(
 @Composable
 private fun TopBar(
     state: PlayerUiState,
+    showSongInfo: Boolean,
+    onCoverClick: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -250,35 +312,49 @@ private fun TopBar(
         IconButton(onClick = onBack) {
             Icon(Icons.Default.KeyboardArrowDown, contentDescription = "收起")
         }
-        // 封面 + 歌名：顶栏也能看到是哪首歌，不用靠歌词区猜
-        AsyncImage(
-            model = state.currentSong?.pic,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        )
-        Spacer(Modifier.width(10.dp))
-        Column(
-            modifier = Modifier.weight(1f),
-            horizontalAlignment = Alignment.Start
-        ) {
-            Text(
-                text = state.currentSong?.name ?: "正在播放",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = state.currentSong?.artist.orEmpty(),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        // 封面 + 歌名：在歌词模式展示，点击封面可放大进入 MP3 模式
+        Box(modifier = Modifier.weight(1f)) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showSongInfo,
+                enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { -it / 4 },
+                exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 4 }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AsyncImage(
+                        model = state.currentSong?.pic,
+                        contentDescription = "放大封面",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickableNoRipple(onClick = onCoverClick)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Text(
+                            text = state.currentSong?.name ?: "正在播放",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = state.currentSong?.artist.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
         }
         // 定时播放生效时常驻一个小胶囊，避免用户忘了它还开着
         if (state.sleepTimer.enabled) {
@@ -306,6 +382,59 @@ private fun TopBar(
             }
         } else {
             Spacer(Modifier.width(48.dp))
+        }
+    }
+}
+
+/**
+ * MP3 风格大封面视图：封面在屏幕中上居中展示，下方紧跟居中的歌名与歌手，
+ * 再次点击封面即可切回歌词视图。
+ */
+@Composable
+private fun CoverShowcaseView(
+    songName: String,
+    artist: String,
+    picUrl: String,
+    coverSize: androidx.compose.ui.unit.Dp,
+    onCoverClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        AsyncImage(
+            model = picUrl,
+            contentDescription = "收起封面",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(coverSize)
+                .shadow(elevation = 18.dp, shape = RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickableNoRipple(onClick = onCoverClick)
+        )
+        Spacer(Modifier.height(22.dp))
+        Text(
+            text = songName,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (artist.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -455,6 +584,7 @@ private fun LyricsView(
 @Composable
 private fun BottomControls(
     state: PlayerUiState,
+    coverMode: Boolean,
     durationMs: Long,
     sliderPosition: Float,
     onSliderChange: (Float) -> Unit,
@@ -466,15 +596,20 @@ private fun BottomControls(
     onOpenQueue: () -> Unit,
     onOpenMenu: () -> Unit
 ) {
+    val bgAlpha by animateFloatAsState(
+        targetValue = if (coverMode) 0f else 1f,
+        animationSpec = tween(260),
+        label = "controls-bg-alpha"
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            // 控制区直接压在背景上，用一层竖向渐变过渡，不做玻璃面板
+            // 歌词模式下用竖向渐变过渡承接歌词淡出；MP3 封面模式下透明融入居中界面
             .background(
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    0.18f to MaterialTheme.colorScheme.background.copy(alpha = 0.82f),
-                    1f to MaterialTheme.colorScheme.background.copy(alpha = 0.94f)
+                    0.18f to MaterialTheme.colorScheme.background.copy(alpha = 0.82f * bgAlpha),
+                    1f to MaterialTheme.colorScheme.background.copy(alpha = 0.94f * bgAlpha)
                 )
             )
             .navigationBarsPadding()

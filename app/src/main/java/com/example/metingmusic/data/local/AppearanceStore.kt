@@ -74,7 +74,11 @@ data class Appearance(
      *
      * true = 浮在内容上的胶囊；false = 贴底的整条导航栏。
      */
-    @SerializedName("floatingNavBar") val floatingNavBar: Boolean = true
+    @SerializedName("floatingNavBar") val floatingNavBar: Boolean = true,
+    /**
+     * 打开播放器默认显示的页面样式："lyrics"（歌词）或 "cover"（MP3 封面）。
+     */
+    @SerializedName("defaultPlayerView") val defaultPlayerView: String = "lyrics"
 )
 
 /**

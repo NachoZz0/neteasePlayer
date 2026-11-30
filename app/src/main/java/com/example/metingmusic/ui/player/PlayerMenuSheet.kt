@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
@@ -59,6 +60,7 @@ fun PlayerMenuSheet(
     onSelectBitrate: (Int) -> Unit,
     onDownload: () -> Unit,
     onShareSong: () -> Unit,
+    onOpenInNetease: () -> Unit,
     onOpenSleepTimer: () -> Unit,
     onOpenQueue: () -> Unit,
     onDismiss: () -> Unit
@@ -173,6 +175,15 @@ fun PlayerMenuSheet(
                 },
                 enabled = song != null,
                 onClick = onShareSong
+            )
+
+            // ---- 在网易云打开
+            MenuRow(
+                icon = Icons.AutoMirrored.Filled.OpenInNew,
+                title = "在网易云打开",
+                subtitle = "在浏览器或网易云音乐中查看当前歌曲",
+                enabled = song != null,
+                onClick = onOpenInNetease
             )
 
             // ---- 定时播放

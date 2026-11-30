@@ -74,6 +74,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Restore
 
 /** 检查更新的界面状态。 */
@@ -137,6 +138,7 @@ fun SettingsScreen(
     onFadeInChange: (Int) -> Unit,
     onFadeOutChange: (Int) -> Unit,
     onSkipOnErrorChange: (Boolean) -> Unit,
+    onDefaultPlayerViewChange: (String) -> Unit,
     /** 播放页盖在上面时为 true：此时返回键应该归播放页，不能先退二级页。 */
     playerOpen: Boolean = false,
     onBackgroundBlurChange: (Float) -> Unit,
@@ -217,6 +219,7 @@ fun SettingsScreen(
                 onFadeInChange = onFadeInChange,
                 onFadeOutChange = onFadeOutChange,
                 onSkipOnErrorChange = onSkipOnErrorChange,
+                onDefaultPlayerViewChange = onDefaultPlayerViewChange,
                 onBack = { page = SettingsPage.Main },
                 contentBottomPadding = contentBottomPadding
             )
@@ -453,6 +456,7 @@ private fun PlayerSettingsPage(
     onFadeInChange: (Int) -> Unit,
     onFadeOutChange: (Int) -> Unit,
     onSkipOnErrorChange: (Boolean) -> Unit,
+    onDefaultPlayerViewChange: (String) -> Unit,
     onBack: () -> Unit,
     contentBottomPadding: PaddingValues
 ) {
@@ -534,6 +538,24 @@ private fun PlayerSettingsPage(
                     onCheckedChange = onSkipOnErrorChange
                 )
             }
+            Spacer(Modifier.height(22.dp))
+        }
+
+        item {
+            SectionHeader(icon = Icons.Default.MusicNote, title = "播放页面")
+            Text(
+                text = "打开播放器默认显示",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 8.dp)
+            )
+            ChoiceRow(
+                options = listOf(
+                    "lyrics" to "歌词",
+                    "cover" to "封面"
+                ),
+                selected = if (appearance.defaultPlayerView == "cover") "cover" else "lyrics",
+                onSelect = onDefaultPlayerViewChange
+            )
             Spacer(Modifier.height(22.dp))
         }
 
