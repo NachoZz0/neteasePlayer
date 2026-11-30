@@ -104,6 +104,8 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import android.content.Intent
+import android.net.Uri
 
 /**
  * 网易云歌单导入页。
@@ -781,8 +783,9 @@ private fun ImportedPlaylistDetail(
         enterProgress.animateTo(0f, tween(durationMillis = 240))
     }
 
-    // 二级菜单（分享 / 刷新 / 下载全部）
+    // 二级菜单（分享 / 刷新 / 下载全部 / 在网易云打开）
     var showMenu by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
     // 待确认移除的歌：先问一句，避免误触把歌从歌单里点没了
     var pendingDelete by remember { mutableStateOf<Song?>(null) }
     // 歌单内搜索：只过滤显示，不影响播放队列
@@ -1172,6 +1175,24 @@ private fun ImportedPlaylistDetail(
             onShare = { onShare(saved.playlistId) },
             onRefresh = { onRefresh(saved.playlistId) },
             onDownloadAll = onDownloadAll,
+            onOpenInNetease = {
+                // 本地歌单没有网易云 ID，跳过去也没意义
+                val neteaseId = saved.playlistId.filter { it.isDigit() }
+                if (neteaseId.isBlank()) {
+                    showMenu = false
+                } else {
+                    showMenu = false
+                    runCatching {
+                        val ctx = context
+                        ctx.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://music.163.com/#/playlist?id=$neteaseId")
+                            )
+                        )
+                    }
+                }
+            },
             onDismiss = { showMenu = false }
         )
     }

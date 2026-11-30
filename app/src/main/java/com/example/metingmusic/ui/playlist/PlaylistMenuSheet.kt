@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.metingmusic.ui.theme.clickableNoRipple
+import androidx.compose.material.icons.filled.OpenInNew
 
 /**
  * 歌单详情的二级菜单。
@@ -48,6 +49,7 @@ fun PlaylistMenuSheet(
     onShare: () -> Unit,
     onRefresh: () -> Unit,
     onDownloadAll: () -> Unit,
+    onOpenInNetease: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -123,6 +125,16 @@ fun PlaylistMenuSheet(
                 onClick = {
                     onDismiss()
                     onDownloadAll()
+                }
+            )
+
+            PlaylistMenuRow(
+                icon = Icons.Default.OpenInNew,
+                title = "在网易云打开",
+                subtitle = "跳转到网易云网页版查看这张歌单",
+                onClick = {
+                    onDismiss()
+                    onOpenInNetease()
                 }
             )
         }
