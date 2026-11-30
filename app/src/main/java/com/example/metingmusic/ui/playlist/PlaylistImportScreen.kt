@@ -908,6 +908,17 @@ private fun ImportedPlaylistDetail(
                 )
             }
             if (!showSearch && selectionMode) {
+                // 选中后可以直接批量下载
+                TextButton(
+                    enabled = selectedIds.isNotEmpty(),
+                    onClick = {
+                        state.songs
+                            .filter { it.id in selectedIds }
+                            .forEach(onDownloadSong)
+                        selectionMode = false
+                        selectedIds = emptySet()
+                    }
+                ) { Text("下载", fontWeight = FontWeight.Bold) }
                 TextButton(
                     enabled = selectedIds.isNotEmpty(),
                     onClick = {

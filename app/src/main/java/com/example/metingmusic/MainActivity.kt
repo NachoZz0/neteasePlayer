@@ -826,7 +826,11 @@ private fun MusicApp(
                 onCoverModeChange = { coverMode = it },
                 locked = coverLocked,
                 onLockedChange = { coverLocked = it },
-                onDownload = controller::downloadCurrent,
+                onDownload = {
+                    val song = state.currentSong
+                    controller.downloadCurrent()
+                    if (song != null) toast("已将「${song.name}」添加到下载列表")
+                },
                 onShare = {
                     val song = state.currentSong
                     if (song != null) {
@@ -993,7 +997,11 @@ private fun MusicApp(
             state = state,
             onCyclePlayMode = cyclePlayMode,
             onSelectBitrate = controller::setBitrate,
-            onDownload = controller::downloadCurrent,
+            onDownload = {
+                val song = state.currentSong
+                controller.downloadCurrent()
+                if (song != null) toast("已将「${song.name}」添加到下载列表")
+            },
             onShareSong = {
                 val song = state.currentSong
                 showMenu = false

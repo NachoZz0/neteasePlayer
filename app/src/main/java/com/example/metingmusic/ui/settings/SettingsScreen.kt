@@ -475,7 +475,9 @@ private fun PlayerSettingsPage(
 
         item {
             SectionHeader(icon = Icons.Default.HighQuality, title = "音质")
-            DropdownRow(
+            DropdownSettingRow(
+                title = "默认音质",
+                subtitle = "下载与在线播放优先使用这一档",
                 options = listOf(
                     "128" to "128K",
                     "192" to "192K",
@@ -548,15 +550,12 @@ private fun PlayerSettingsPage(
 
         item {
             SectionHeader(icon = Icons.Default.MusicNote, title = "播放页面")
-            Text(
-                text = "打开播放器默认显示",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(start = 16.dp, top = 2.dp, bottom = 8.dp)
-            )
-            DropdownRow(
+            DropdownSettingRow(
+                title = "打开播放器默认显示",
+                subtitle = "点开播放页时先看到歌词还是封面",
                 options = listOf(
                     "lyrics" to "歌词",
-                    "cover" to "封面（MP3 风格）"
+                    "cover" to "封面"
                 ),
                 selected = if (appearance.defaultPlayerView == "cover") "cover" else "lyrics",
                 onSelect = onDefaultPlayerViewChange
@@ -581,6 +580,50 @@ private fun PlayerSettingsPage(
 }
 
 // ---------------------------------------------------------------- 播放设置
+
+/** 左边设置名、右边下拉选项，和开关行保持同一套版式。 */
+@Composable
+private fun DropdownSettingRow(
+    title: String,
+    subtitle: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = options.firstOrNull { it.first == selected }?.second ?: selected
+
+    SettingRow(title = title, subtitle = subtitle) {
+        Box {
+            OutlinedButton(
+                onClick = { expanded = true },
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Text(text = label, style = MaterialTheme.typography.labelLarge)
+                Icon(
+                    Icons.Default.ArrowDropDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false }
+            ) {
+                options.forEach { (value, text) ->
+                    DropdownMenuItem(
+                        text = { Text(text) },
+                        onClick = {
+                            onSelect(value)
+                            expanded = false
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
 
 /** 下拉选择：用于音质、默认播放页面这类选项较多的设置。 */
 @Composable

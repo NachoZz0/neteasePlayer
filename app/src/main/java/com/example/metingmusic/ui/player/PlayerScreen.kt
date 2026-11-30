@@ -101,6 +101,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 
 /**
  * 全屏播放页：以歌词为主视觉，控制区固定在底部。
@@ -293,8 +295,10 @@ fun PlayerScreen(
                 // 封面模式：把二级菜单里最常用的三个直接放到最底部
                 AnimatedVisibility(
                     visible = coverMode && song != null,
-                    enter = fadeIn(tween(220)) + slideInVertically { it / 2 },
-                    exit = fadeOut(tween(160)) + slideOutVertically { it / 2 }
+                    // 用「原地展开」而不是「从下往上滑」：
+                    // 滑动时这块会压到控件区上，两层背景色不同，中间出现一条色带
+                    enter = fadeIn(tween(200)) + expandVertically(expandFrom = Alignment.Bottom),
+                    exit = fadeOut(tween(140)) + shrinkVertically(shrinkTowards = Alignment.Bottom)
                 ) {
                     QuickActionsRow(
                         onDownload = onDownload,
