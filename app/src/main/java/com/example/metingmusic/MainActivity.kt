@@ -322,6 +322,12 @@ private fun MusicApp(
     var selectedTab by remember { mutableIntStateOf(0) }
     var showPlayer by remember { mutableStateOf(false) }
 
+    // 歌词 / 封面 视图：本次运行内保留（关掉播放页再打开还是上次那个），
+    // 重启应用后回到设置里的默认值
+    var coverMode by remember {
+        mutableStateOf(appearance.defaultPlayerView == "cover")
+    }
+
     // 打开播放页时先收掉输入法并清焦点。
     // 否则从歌单搜索框直接进播放页，键盘还占着下半屏，播放页会按「被键盘压缩」的
     // 尺寸绘制，出现布局错乱（控制区被顶上去、歌词区被截断）。
@@ -701,6 +707,9 @@ private fun MusicApp(
                         onFloatingNavBarChange = { floating ->
                             onAppearanceChange(appearance.copy(floatingNavBar = floating))
                         },
+                        onDefaultPlayerViewChange = { view ->
+                            onAppearanceChange(appearance.copy(defaultPlayerView = view))
+                        },
                         onLyricDepthChange = { enabled ->
                             onAppearanceChange(appearance.copy(lyricDepth = enabled))
                         },
@@ -811,6 +820,41 @@ private fun MusicApp(
         ) {
             PlayerScreen(
                 state = state,
+                coverMode = coverMode,
+                onCoverModeChange = { coverMode = it },
+                onDownload = controller::downloadCurrent,
+                onShare = {
+                    val song = state.currentSong
+                    if (song != null) {
+                        if (controller.localAudioPath(song.id) == null) {
+                            toast("正在下载「${song.name}」用于分享...")
+                        }
+                        updateScope.launch {
+                            controller.prepareShareAudio(song)
+                                .onSuccess { file ->
+                                    runCatching {
+                                        val uri = FileProvider.getUriForFile(
+                                            context,
+                                            "${context.packageName}.fileprovider",
+                                            file
+                                        )
+                                        val send = Intent(Intent.ACTION_SEND).apply {
+                                            type = "audio/*"
+                                            putExtra(Intent.EXTRA_STREAM, uri)
+                                            putExtra(Intent.EXTRA_SUBJECT, song.name)
+                                            putExtra(Intent.EXTRA_TEXT, "${song.name} - ${song.artist}")
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(
+                                            Intent.createChooser(send, "分享「${song.name}」")
+                                        )
+                                    }.onFailure { toast("分享失败：${it.message}") }
+                                }
+                                .onFailure { toast("分享失败：${it.message ?: "下载失败"}") }
+                        }
+                    }
+                },
+                onSleepTimer = { showSleepTimer = true },
                 progressFlow = controller.progress,
                 onBack = { showPlayer = false },
                 onTogglePlay = controller::togglePlayPause,
@@ -976,6 +1020,23 @@ private fun MusicApp(
                             }
                             .onFailure { toast("分享失败：${it.message ?: "下载失败"}") }
                     }
+                }
+            },
+            onOpenInNetease = {
+                showMenu = false
+                val song = state.currentSong
+                val neteaseId = song?.id?.filter { it.isDigit() }
+                if (song == null || neteaseId.isNullOrBlank()) {
+                    toast("这首歌没有网易云 ID")
+                } else {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://music.163.com/#/song?id=$neteaseId")
+                            )
+                        )
+                    }.onFailure { toast("没有可用的浏览器") }
                 }
             },
             onOpenSleepTimer = {

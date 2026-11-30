@@ -97,6 +97,10 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Share
 
 /**
  * 全屏播放页：以歌词为主视觉，控制区固定在底部。
@@ -122,14 +126,21 @@ fun PlayerScreen(
     onSeek: (Long) -> Unit,
     onCyclePlayMode: () -> Unit,
     onOpenQueue: () -> Unit,
-    onOpenMenu: () -> Unit
+    onOpenMenu: () -> Unit,
+    /** 歌词 / 封面 视图。状态提到上层，关掉播放页再打开还能保持。 */
+    coverMode: Boolean,
+    onCoverModeChange: (Boolean) -> Unit,
+    onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onSleepTimer: () -> Unit
 ) {
     val song = state.currentSong
     val progress by progressFlow.collectAsStateWithLifecycle()
 
     var sliderPosition by remember { mutableFloatStateOf(0f) }
     var isSeeking by remember { mutableFloatStateOf(0f) }
-    var coverMode by remember { mutableStateOf(false) }
+    // 锁住后点封面不再切视图
+    var locked by remember { mutableStateOf(false) }
 
     LaunchedEffect(progress.positionMs, isSeeking) {
         if (isSeeking == 0f) sliderPosition = progress.positionMs.toFloat()
@@ -137,7 +148,7 @@ fun PlayerScreen(
 
     // 切到空队列时自动退出封面放大模式
     LaunchedEffect(song == null) {
-        if (song == null) coverMode = false
+        if (song == null) onCoverModeChange(false)
     }
 
     Box(
@@ -181,7 +192,12 @@ fun PlayerScreen(
                 TopBar(
                     state = state,
                     showSongInfo = !coverMode || song == null,
-                    onCoverClick = { if (song != null) coverMode = !coverMode },
+                    locked = locked,
+                    onCoverClick = {
+                        if (song != null && !locked) onCoverModeChange(true)
+                    },
+                    onToggleLock = { locked = !locked },
+                    onOpenMenu = onOpenMenu,
                     onBack = onBack,
                     modifier = Modifier.statusBarsPadding()
                 )
@@ -219,7 +235,9 @@ fun PlayerScreen(
                                     artist = song.artist,
                                     picUrl = song.pic,
                                     coverSize = coverSize,
-                                    onCoverClick = { coverMode = false }
+                                    onCoverClick = {
+                                        if (!locked) onCoverModeChange(false)
+                                    }
                                 )
                             } else {
                                 LyricsView(
@@ -269,6 +287,15 @@ fun PlayerScreen(
                 if (mp3BottomGap > 0.dp) {
                     Spacer(Modifier.height(mp3BottomGap))
                 }
+
+                // 封面模式：把二级菜单里最常用的三个直接放到最底部
+                if (coverMode && song != null) {
+                    QuickActionsRow(
+                        onDownload = onDownload,
+                        onShare = onShare,
+                        onSleepTimer = onSleepTimer
+                    )
+                }
             }
         }
 
@@ -299,7 +326,10 @@ fun PlayerScreen(
 private fun TopBar(
     state: PlayerUiState,
     showSongInfo: Boolean,
+    locked: Boolean,
     onCoverClick: () -> Unit,
+    onToggleLock: () -> Unit,
+    onOpenMenu: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -381,8 +411,80 @@ private fun TopBar(
                 )
             }
         } else {
-            Spacer(Modifier.width(48.dp))
+            Spacer(Modifier.width(8.dp))
         }
+
+        // 封面模式下给一个锁：锁住后点封面不再切换，方便一直停在封面上看
+        if (!showSongInfo) {
+            IconButton(onClick = onToggleLock) {
+                Icon(
+                    imageVector = if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
+                    contentDescription = if (locked) "已锁定，点击解锁" else "锁定当前界面",
+                    tint = if (locked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 二级菜单入口固定在右上角
+        IconButton(onClick = onOpenMenu) {
+            Icon(
+                Icons.Default.MoreHoriz,
+                contentDescription = "更多功能",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** 封面模式底部的三个快捷入口：下载 / 分享 / 定时。 */
+@Composable
+private fun QuickActionsRow(
+    onDownload: () -> Unit,
+    onShare: () -> Unit,
+    onSleepTimer: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        QuickAction(Icons.Default.Download, "下载", onDownload)
+        Spacer(Modifier.width(24.dp))
+        QuickAction(Icons.Default.Share, "分享", onShare)
+        Spacer(Modifier.width(24.dp))
+        QuickAction(Icons.Default.Timer, "定时", onSleepTimer)
+    }
+}
+
+@Composable
+private fun QuickAction(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickableNoRipple(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        Icon(
+            icon,
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(21.dp)
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -793,23 +895,28 @@ private fun BottomControls(
             Spacer(Modifier.size(52.dp)) // 对应「上一首」
             Spacer(Modifier.size(64.dp)) // 对应「播放/暂停」
             Spacer(Modifier.size(52.dp)) // 对应「下一首」
-            Box(
-                modifier = Modifier
-                    .size(44.dp, 32.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onOpenMenu
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Default.MoreHoriz,
-                    contentDescription = "更多功能",
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                )
+            // 封面模式里二级菜单已经挪到顶栏右上角，这里留个空位保持按钮对齐
+            if (coverMode) {
+                Spacer(Modifier.size(44.dp, 32.dp))
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp, 32.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onOpenMenu
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.MoreHoriz,
+                        contentDescription = "更多功能",
+                        modifier = Modifier.size(24.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                    )
+                }
             }
         }
     }
