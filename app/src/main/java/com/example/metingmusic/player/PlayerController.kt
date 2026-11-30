@@ -12,6 +12,7 @@ import androidx.media3.session.SessionToken
 import com.example.metingmusic.data.local.DownloadManager
 import com.example.metingmusic.data.local.PlaybackSession
 import com.example.metingmusic.data.local.PlaybackSessionStore
+import com.example.metingmusic.data.local.ShareAudioCache
 import com.example.metingmusic.data.local.SleepTimerStore
 import com.example.metingmusic.data.model.DownloadState
 import com.example.metingmusic.data.model.LyricLine
@@ -188,6 +189,7 @@ class PlayerController(private val context: Context) {
     }
     private val repository = MusicRepository()
     private val downloadManager = DownloadManager.get(context)
+    private val shareCache = ShareAudioCache.get(context)
     private val sessionStore = PlaybackSessionStore.get(context)
     private val sleepStore = SleepTimerStore.get(context)
 
@@ -782,6 +784,23 @@ class PlayerController(private val context: Context) {
     /** 下载当前播放的歌曲。 */
     /** 已下载歌曲的本地文件绝对路径；没下载过返回 null。供「分享音频文件」用。 */
     fun localAudioPath(songId: String): String? = downloadManager.localPathOf(songId)
+
+    /**
+     * 准备要分享的音频文件。
+     * - 若已永久下载到本地，直接复用该文件。
+     * - 否则下载到临时分享缓存（不进入「下载」列表，1 小时或退出应用时自动清理）。
+     */
+    suspend fun prepareShareAudio(song: Song): Result<File> {
+        downloadManager.localPathOf(song.id)?.let { path ->
+            return Result.success(File(path))
+        }
+        shareCache.getValidFile(song)?.let { cached ->
+            return Result.success(cached)
+        }
+        return repository.resolve(song, _state.value.bitrate).mapCatching { track ->
+            shareCache.downloadForShare(song, track.streamUrl)
+        }
+    }
 
     fun downloadCurrent() {
         val song = _state.value.currentSong ?: return

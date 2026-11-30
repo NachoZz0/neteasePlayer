@@ -79,6 +79,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     val savedPlaylists: StateFlow<List<SavedPlaylist>> = importedStore.playlists
 
     private var searchJob: Job? = null
+    private var activeSearchJob: Job? = null
 
     /**
      * 用户是否手动改过歌单名。
@@ -97,21 +98,31 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     /** 输入停顿 400ms 后自动搜索，避免打太多请求。 */
     private fun debounceSearch(value: String) {
         searchJob?.cancel()
+        activeSearchJob?.cancel()
         if (value.isBlank()) {
-            _state.update { it.copy(results = emptyList(), hasSearched = false, error = null) }
+            _state.update {
+                it.copy(loading = false, results = emptyList(), hasSearched = false, error = null)
+            }
             return
         }
         searchJob = viewModelScope.launch {
             delay(400)
-            search(value)
+            executeSearch(value.trim())
         }
     }
 
     fun search(keyword: String = _state.value.keyword) {
-        if (keyword.isBlank()) return
-        viewModelScope.launch {
+        val trimmed = keyword.trim()
+        if (trimmed.isBlank()) return
+        searchJob?.cancel()
+        executeSearch(trimmed)
+    }
+
+    private fun executeSearch(trimmed: String) {
+        activeSearchJob?.cancel()
+        activeSearchJob = viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
-            repository.search(keyword, _state.value.server)
+            repository.search(trimmed, _state.value.server)
                 .onSuccess { list ->
                     _state.update {
                         it.copy(loading = false, results = list, hasSearched = true)

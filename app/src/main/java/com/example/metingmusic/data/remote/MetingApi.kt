@@ -4,6 +4,7 @@ import com.example.metingmusic.data.model.Song
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl
@@ -12,6 +13,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * Meting API 客户端。
@@ -48,7 +50,28 @@ class MetingApi(
             addQueryParameter("limit", limit.toString())
             addQueryParameter("search_type", searchType.toString())
         }
-        parseSongList(getText(url))
+        var lastError: Exception? = null
+        for (attempt in 1..SEARCH_MAX_ATTEMPTS) {
+            try {
+                val json = getText(url)
+                detectApiError(json)?.let { throw IOException(it) }
+                val trimmed = json.trim()
+                if (!trimmed.startsWith("[")) {
+                    throw IOException("搜索响应格式异常")
+                }
+                val list = parseSongList(trimmed)
+                if (list.isNotEmpty() || attempt == SEARCH_MAX_ATTEMPTS) {
+                    return@withContext list
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+                if (attempt == SEARCH_MAX_ATTEMPTS) break
+            }
+            delay(SEARCH_RETRY_DELAY_MS * attempt)
+        }
+        throw lastError ?: IOException("搜索失败，请稍后重试")
     }
 
     suspend fun song(
@@ -188,6 +211,8 @@ class MetingApi(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.qijieya.cn/meting/"
+        private const val SEARCH_MAX_ATTEMPTS = 3
+        private const val SEARCH_RETRY_DELAY_MS = 350L
 
         const val SERVER_NETEASE = "netease"
         /** 保留常量仅为兼容 Meting 协议；QQ 音乐（tencent）经实测绝大多数歌曲解析失败，已下线。 */

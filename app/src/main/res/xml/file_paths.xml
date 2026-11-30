@@ -5,6 +5,7 @@
 -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <cache-path name="share_audio" path="share_audio/" />
     <!-- 已下载的音频：分享时只暴露这一个子目录，不开整个 filesDir -->
     <files-path name="downloads" path="downloads/" />
 </paths>

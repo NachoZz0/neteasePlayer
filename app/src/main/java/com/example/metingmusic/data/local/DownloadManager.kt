@@ -149,7 +149,7 @@ class DownloadManager(context: Context) {
                         throw java.io.IOException("下载失败：拿到的不是音频文件")
                     }
 
-                    val finalFile = File(downloadDir, "$id$AUDIO_SUFFIX")
+                    val finalFile = File(downloadDir, buildAudioFileName(song))
                     if (finalFile.exists()) finalFile.delete()
                     if (!partFile.renameTo(finalFile)) {
                         throw java.io.IOException("下载失败：无法保存文件")
@@ -286,18 +286,7 @@ class DownloadManager(context: Context) {
      * 只看文件头几个字节的魔数：mp3 可能以 `ID3` 开头（带标签）或直接是帧同步 `0xFF 0xFB`；
      * flac 以 `fLaC` 开头。这样能挡住「接口返回了一段 JSON 错误信息但我们存成了 .mp3」的情况。
      */
-    private fun looksLikeAudio(file: File): Boolean = runCatching {
-        if (file.length() < 4) return false
-        val header = ByteArray(4)
-        file.inputStream().use { it.read(header) }
-        val isId3 = header[0] == 0x49.toByte() && header[1] == 0x44.toByte() && header[2] == 0x33.toByte()
-        val isMp3Frame = header[0] == 0xFF.toByte() && (header[1].toInt() and 0xE0) == 0xE0
-        val isFlac = header[0] == 0x66.toByte() && header[1] == 0x4C.toByte() &&
-            header[2] == 0x61.toByte() && header[3] == 0x43.toByte()
-        val isM4a = header[0] == 0x00.toByte() && header[1] == 0x00.toByte() &&
-            header[2] == 0x00.toByte() && header[3] == 0x20.toByte()
-        isId3 || isMp3Frame || isFlac || isM4a
-    }.getOrDefault(false)
+    private fun looksLikeAudio(file: File): Boolean = looksLikeAudioFile(file)
 
     private fun readLibrary(): List<DownloadedSong> {
         val json = prefs.getString(KEY_LIBRARY, null) ?: return emptyList()
@@ -318,8 +307,44 @@ class DownloadManager(context: Context) {
         private const val DIR_NAME = "downloads"
         private const val PART_SUFFIX = ".part"
         private const val AUDIO_SUFFIX = ".mp3"
+        private const val MAX_NAME_PART_LEN = 60
+        private const val MAX_ARTIST_PART_LEN = 40
+        private val ILLEGAL_FILENAME_CHARS = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]")
         private const val USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+
+        /**
+         * 生成下载音频文件名：`歌名-歌手-歌曲id.mp3`。
+         * 过滤路径分隔符与非法文件名字符，避免歌手名含 `/` 等符号时写文件失败。
+         */
+        fun buildAudioFileName(song: Song): String {
+            val safeName = sanitizePart(song.name, "未知歌曲", MAX_NAME_PART_LEN)
+            val safeArtist = sanitizePart(song.artist, "未知歌手", MAX_ARTIST_PART_LEN)
+            val safeId = sanitizePart(song.id, "0", 40)
+            return "$safeName-$safeArtist-$safeId$AUDIO_SUFFIX"
+        }
+
+        private fun sanitizePart(raw: String, fallback: String, maxLen: Int): String {
+            val cleaned = raw
+                .replace(ILLEGAL_FILENAME_CHARS, "_")
+                .trim()
+                .take(maxLen)
+                .trim()
+            return cleaned.ifEmpty { fallback }
+        }
+
+        internal fun looksLikeAudioFile(file: File): Boolean = runCatching {
+            if (file.length() < 4) return false
+            val header = ByteArray(4)
+            file.inputStream().use { it.read(header) }
+            val isId3 = header[0] == 0x49.toByte() && header[1] == 0x44.toByte() && header[2] == 0x33.toByte()
+            val isMp3Frame = header[0] == 0xFF.toByte() && (header[1].toInt() and 0xE0) == 0xE0
+            val isFlac = header[0] == 0x66.toByte() && header[1] == 0x4C.toByte() &&
+                header[2] == 0x61.toByte() && header[3] == 0x43.toByte()
+            val isM4a = header[0] == 0x00.toByte() && header[1] == 0x00.toByte() &&
+                header[2] == 0x00.toByte() && header[3] == 0x20.toByte()
+            isId3 || isMp3Frame || isFlac || isM4a
+        }.getOrDefault(false)
 
         @Volatile
         private var instance: DownloadManager? = null

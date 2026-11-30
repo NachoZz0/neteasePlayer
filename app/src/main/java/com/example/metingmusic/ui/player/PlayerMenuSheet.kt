@@ -169,9 +169,9 @@ fun PlayerMenuSheet(
                 subtitle = if (song != null && state.isCurrentDownloaded) {
                     "把本地 mp3 文件发送到其他应用"
                 } else {
-                    "需要先下载这首歌，才能分享文件"
+                    "自动下载临时音频并分享，退出或1小时后自动清理"
                 },
-                enabled = song != null && state.isCurrentDownloaded,
+                enabled = song != null,
                 onClick = onShareSong
             )
 

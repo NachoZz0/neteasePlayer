@@ -13,6 +13,7 @@ import androidx.media3.session.MediaSessionService
 import com.example.metingmusic.MainActivity
 import com.example.metingmusic.data.remote.MetingApi
 import com.example.metingmusic.data.local.AppearanceStore
+import com.example.metingmusic.data.local.ShareAudioCache
 
 /**
  * 前台播放服务，承载 ExoPlayer 实例与 MediaSession。
@@ -117,6 +118,7 @@ class PlaybackService : MediaSessionService() {
         mediaSession
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        ShareAudioCache.get(applicationContext).clearAll()
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()

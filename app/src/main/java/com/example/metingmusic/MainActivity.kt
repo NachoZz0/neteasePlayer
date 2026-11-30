@@ -74,6 +74,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.metingmusic.data.local.DisclaimerStore
 import com.example.metingmusic.data.local.SavedPlaylist
+import com.example.metingmusic.data.local.ShareAudioCache
 import com.example.metingmusic.data.model.DownloadState
 import com.example.metingmusic.data.model.Song
 import com.example.metingmusic.data.remote.NoticeApi
@@ -261,6 +262,13 @@ class MainActivity : ComponentActivity() {
         if (!granted) {
             requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            ShareAudioCache.get(applicationContext).clearAll()
+        }
+        super.onDestroy()
     }
 }
 
@@ -940,29 +948,35 @@ private fun MusicApp(
             onDownload = controller::downloadCurrent,
             onShareSong = {
                 val song = state.currentSong
-                val path = song?.let { controller.localAudioPath(it.id) }
-                if (song == null || path == null) {
-                    toast("这首歌还没下载，先下载才能分享文件")
-                } else {
-                    runCatching {
-                        val uri = FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            File(path)
-                        )
-                        val send = Intent(Intent.ACTION_SEND).apply {
-                            type = "audio/*"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, song.name)
-                            putExtra(Intent.EXTRA_TEXT, "${song.name} - ${song.artist}")
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        context.startActivity(
-                            Intent.createChooser(send, "分享「${song.name}」")
-                        )
-                    }.onFailure { toast("分享失败：${it.message}") }
-                }
                 showMenu = false
+                if (song != null) {
+                    if (controller.localAudioPath(song.id) == null) {
+                        toast("正在下载「${song.name}」用于分享...")
+                    }
+                    updateScope.launch {
+                        controller.prepareShareAudio(song)
+                            .onSuccess { file ->
+                                runCatching {
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        file
+                                    )
+                                    val send = Intent(Intent.ACTION_SEND).apply {
+                                        type = "audio/*"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_SUBJECT, song.name)
+                                        putExtra(Intent.EXTRA_TEXT, "${song.name} - ${song.artist}")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(send, "分享「${song.name}」")
+                                    )
+                                }.onFailure { toast("分享失败：${it.message}") }
+                            }
+                            .onFailure { toast("分享失败：${it.message ?: "下载失败"}") }
+                    }
+                }
             },
             onOpenSleepTimer = {
                 showMenu = false
