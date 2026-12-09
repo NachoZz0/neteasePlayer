@@ -4,12 +4,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.Immutable
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.example.metingmusic.data.local.DownloadManager
+import com.example.metingmusic.data.local.AppearanceStore
 import com.example.metingmusic.data.local.PlaybackSession
 import com.example.metingmusic.data.local.PlaybackSessionStore
 import com.example.metingmusic.data.local.ShareAudioCache
@@ -192,6 +195,18 @@ class PlayerController(private val context: Context) {
     private val shareCache = ShareAudioCache.get(context)
     private val sessionStore = PlaybackSessionStore.get(context)
     private val sleepStore = SleepTimerStore.get(context)
+    private val appearanceStore = AppearanceStore.get(context)
+
+    /**
+     * 音乐类音频属性。
+     *
+     * 用 MUSIC / USAGE_MEDIA 才能让系统按「音乐」处理音频焦点（例如其他应用来电或播放时的
+     * 暂停 / 压低音量策略）。真正是否接管焦点由 [applyAudioFocusSetting] 按设置决定。
+     */
+    private val musicAudioAttributes: AudioAttributes = AudioAttributes.Builder()
+        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+        .setUsage(C.USAGE_MEDIA)
+        .build()
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
@@ -321,6 +336,7 @@ class PlayerController(private val context: Context) {
         future.addListener({
             controller = runCatching { future.get() }.getOrNull()
             controller?.addListener(playerListener)
+            applyAudioFocusSetting()
             applyPlayMode()
             // 恢复上次队列：只灌进播放器不播放，等用户按播放键
             val s = _state.value
@@ -342,6 +358,18 @@ class PlayerController(private val context: Context) {
             startProgressLoop()
             startSessionLoop()
         }, MoreExecutors.directExecutor())
+    }
+
+    /**
+     * 按「允许与其他应用同时播放音频」设置下发音频焦点策略到播放器。
+     *
+     * 通过 [MediaController.setAudioAttributes] 会经 MediaSession 转交给服务里的 ExoPlayer，
+     * 因此无需重启服务即可即时生效：allowConcurrent = true 时不接管焦点（可与他人混音），
+     * 否则接管焦点（遵循系统音频规则）。
+     */
+    fun applyAudioFocusSetting() {
+        val allowConcurrent = appearanceStore.load().allowConcurrentAudio
+        controller?.setAudioAttributes(musicAudioAttributes, /* handleAudioFocus = */ !allowConcurrent)
     }
 
     private val playerListener = object : Player.Listener {

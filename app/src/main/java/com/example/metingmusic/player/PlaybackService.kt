@@ -2,6 +2,8 @@ package com.example.metingmusic.player
 
 import android.app.PendingIntent
 import android.content.Intent
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultDataSource
@@ -95,8 +97,20 @@ class PlaybackService : MediaSessionService() {
 
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
+        // 音频焦点策略：
+        // - 设置里「允许与其他应用同时播放音频」关闭（默认）时接管焦点
+        //   （handleAudioFocus = true），其他应用放音乐会暂停本应用，本应用也会按系统规则打断别人；
+        // - 开启后不抢焦点（handleAudioFocus = false），可与其他应用混音同时播放。
+        // 这里按启动时的偏好配置好，运行中用户再切换由 PlayerController 下发更新。
+        val allowConcurrentAudio = AppearanceStore.get(this).load().allowConcurrentAudio
+        val audioAttributes = AudioAttributes.Builder()
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .setUsage(C.USAGE_MEDIA)
+            .build()
+
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ !allowConcurrentAudio)
             .setHandleAudioBecomingNoisy(true) // 拔耳机自动暂停
             .build()
 

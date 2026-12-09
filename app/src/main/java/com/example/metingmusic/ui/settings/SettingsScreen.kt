@@ -143,6 +143,7 @@ fun SettingsScreen(
     onFadeInChange: (Int) -> Unit,
     onFadeOutChange: (Int) -> Unit,
     onSkipOnErrorChange: (Boolean) -> Unit,
+    onAllowConcurrentAudioChange: (Boolean) -> Unit,
     onDefaultPlayerViewChange: (String) -> Unit,
     /** 播放页盖在上面时为 true：此时返回键应该归播放页，不能先退二级页。 */
     playerOpen: Boolean = false,
@@ -224,6 +225,7 @@ fun SettingsScreen(
                 onFadeInChange = onFadeInChange,
                 onFadeOutChange = onFadeOutChange,
                 onSkipOnErrorChange = onSkipOnErrorChange,
+                onAllowConcurrentAudioChange = onAllowConcurrentAudioChange,
                 onDefaultPlayerViewChange = onDefaultPlayerViewChange,
                 onBack = { page = SettingsPage.Main },
                 contentBottomPadding = contentBottomPadding
@@ -461,6 +463,7 @@ private fun PlayerSettingsPage(
     onFadeInChange: (Int) -> Unit,
     onFadeOutChange: (Int) -> Unit,
     onSkipOnErrorChange: (Boolean) -> Unit,
+    onAllowConcurrentAudioChange: (Boolean) -> Unit,
     onDefaultPlayerViewChange: (String) -> Unit,
     onBack: () -> Unit,
     contentBottomPadding: PaddingValues
@@ -543,6 +546,19 @@ private fun PlayerSettingsPage(
                 Switch(
                     checked = appearance.skipOnError,
                     onCheckedChange = onSkipOnErrorChange
+                )
+            }
+            SettingRow(
+                title = "允许与其他应用同时播放音频",
+                subtitle = if (appearance.allowConcurrentAudio) {
+                    "不抢占音频焦点，可与其他应用同时出声（可能混音）"
+                } else {
+                    "独占音频焦点：其他应用播放时会暂停本应用"
+                }
+            ) {
+                Switch(
+                    checked = appearance.allowConcurrentAudio,
+                    onCheckedChange = onAllowConcurrentAudioChange
                 )
             }
             Spacer(Modifier.height(22.dp))

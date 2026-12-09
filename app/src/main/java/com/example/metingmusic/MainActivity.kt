@@ -313,6 +313,10 @@ private fun MusicApp(
         controller.fadeInMs = if (appearance.fadeEnabled) appearance.fadeInMs else 0
         controller.fadeOutMs = if (appearance.fadeEnabled) appearance.fadeOutMs else 0
     }
+    // 「允许与其他应用同时播放音频」：切换后立即把音频焦点策略下发给播放器
+    LaunchedEffect(appearance.allowConcurrentAudio) {
+        controller.applyAudioFocusSetting()
+    }
     val importState by searchViewModel.playlistState.collectAsStateWithLifecycle()
     val savedPlaylists by searchViewModel.savedPlaylists.collectAsStateWithLifecycle()
     val downloads by controller.downloads.collectAsStateWithLifecycle()
@@ -732,6 +736,9 @@ private fun MusicApp(
                         },
                         onSkipOnErrorChange = { enabled ->
                             onAppearanceChange(appearance.copy(skipOnError = enabled))
+                        },
+                        onAllowConcurrentAudioChange = { enabled ->
+                            onAppearanceChange(appearance.copy(allowConcurrentAudio = enabled))
                         },
                         onBackgroundBlurChange = { value ->
                             onAppearanceChange(appearance.copy(bgBlurDp = value))

@@ -53,6 +53,14 @@ data class Appearance(
     @SerializedName("keepProgress") val keepProgress: Boolean = true,
     /** 某首歌放不出来时自动跳下一首。 */
     @SerializedName("skipOnError") val skipOnError: Boolean = true,
+    /**
+     * 允许与其他应用同时播放音频。
+     *
+     * false（默认）= 接管系统音频焦点，其他应用播放音乐时会暂停本应用，
+     * 本应用开始播放时也会按系统规则打断其他应用（标准播放器行为）。
+     * true = 不抢占音频焦点，可与其他应用同时出声（可能混音）。
+     */
+    @SerializedName("allowConcurrentAudio") val allowConcurrentAudio: Boolean = false,
     /** 淡入淡出总开关；关掉后时长设置不生效。 */
     @SerializedName("fadeEnabled") val fadeEnabled: Boolean = true,
     /** 淡入时长（毫秒）。 */
