@@ -5,15 +5,20 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Meting API 客户端。
@@ -42,13 +47,30 @@ class MetingApi(
         limit: Int = 30,
         searchType: Int = 1
     ): List<Song> = withContext(Dispatchers.IO) {
+        // 网易云搜索直接走官方公开搜索接口，元数据稳定且支持中文；
+        // 音频/封面/歌词仍使用 Meting 端点，后续播放链路保持不变。
+        if (server == SERVER_NETEASE && searchType == 1) {
+            val direct = try {
+                searchNeteaseDirect(keyword, page, limit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (!direct.isNullOrEmpty()) return@withContext direct
+        }
+
         val url = buildUrl {
             addQueryParameter("server", server)
             addQueryParameter("type", "search")
             addQueryParameter("id", keyword)
             addQueryParameter("page", page.toString())
             addQueryParameter("limit", limit.toString())
-            addQueryParameter("search_type", searchType.toString())
+            // 当前上游接口显式携带默认值 search_type=1 时会直接返回 []，
+            // 只有非默认搜索类型才传该参数。
+            if (searchType != 1) {
+                addQueryParameter("search_type", searchType.toString())
+            }
         }
         var lastError: Exception? = null
         for (attempt in 1..SEARCH_MAX_ATTEMPTS) {
@@ -140,11 +162,7 @@ class MetingApi(
     // ---------------------------------------------------------------- 内部工具
 
     private suspend fun getText(url: String): String = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .build()
-        client.newCall(request).execute().use { resp ->
+        awaitResponse(url).use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} for $url")
             resp.body?.string().orEmpty()
         }
@@ -152,17 +170,41 @@ class MetingApi(
 
     /** 跟随重定向，拿到 Location 最终指向的地址（不下载 body）。 */
     private suspend fun followRedirect(url: String): String? = withContext(Dispatchers.IO) {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", USER_AGENT)
-            .build()
-        client.newCall(request).execute().use { resp ->
+        awaitResponse(url).use { resp ->
             when {
                 resp.isRedirect -> resp.header("Location")
                 resp.isSuccessful -> resp.request.url.toString()
                 else -> null
             }
         }
+    }
+
+    /**
+     * 挂起等待 OkHttp 响应；协程取消时同步取消底层 Call。
+     *
+     * 不用阻塞式 `execute()` + `withContext(IO)`：那样协程取消不会关闭连接，
+     * 用户快速改搜索词或取消下载后，旧请求仍会占用网络直到超时。
+     */
+    private suspend fun awaitResponse(url: String): Response = suspendCancellableCoroutine { cont ->
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .build()
+        val call = client.newCall(request)
+        cont.invokeOnCancellation { call.cancelQuietly() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (cont.isActive) cont.resumeWithException(e)
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (cont.isActive) {
+                    cont.resume(response) { _, _, _ -> response.close() }
+                } else {
+                    response.close()
+                }
+            }
+        })
     }
 
     private fun withBr(songUrl: String, br: Int): String = streamUrl(songUrl, br)
@@ -176,6 +218,70 @@ class MetingApi(
         if (json.isBlank()) return emptyList()
         val type = object : TypeToken<List<Song>>() {}.type
         return runCatching { gson.fromJson<List<Song>>(json, type) }.getOrNull().orEmpty()
+    }
+
+    private suspend fun searchNeteaseDirect(
+        keyword: String,
+        page: Int,
+        limit: Int
+    ): List<Song> {
+        val safePage = page.coerceAtLeast(1)
+        val safeLimit = limit.coerceIn(1, 100)
+        val base = NETEASE_SEARCH_URL.toHttpUrlOrNull()
+            ?: throw IOException("网易云搜索地址无效")
+        val url = base.newBuilder()
+            .addQueryParameter("s", keyword)
+            .addQueryParameter("type", "1")
+            .addQueryParameter("offset", ((safePage - 1) * safeLimit).toString())
+            .addQueryParameter("total", "true")
+            .addQueryParameter("limit", safeLimit.toString())
+            .build()
+            .toString()
+        val json = awaitResponse(url).use { response ->
+            if (!response.isSuccessful) throw IOException("搜索失败（HTTP ${response.code}）")
+            response.body?.string().orEmpty()
+        }
+        val data = gson.fromJson(json, NeteaseSearchResponse::class.java)
+            ?: throw IOException("搜索响应为空")
+        if (data.code != 200) throw IOException("搜索服务返回错误（${data.code}）")
+
+        return data.result?.songs.orEmpty().mapNotNull { item ->
+            val id = item.id
+            if (id <= 0L) return@mapNotNull null
+            val idText = id.toString()
+            val picId = item.album?.picId ?: 0L
+            val urlEndpoint = buildUrl {
+                addQueryParameter("server", SERVER_NETEASE)
+                addQueryParameter("type", "url")
+                addQueryParameter("id", idText)
+            }
+            val picEndpoint = if (picId > 0L) {
+                buildUrl {
+                    addQueryParameter("server", SERVER_NETEASE)
+                    addQueryParameter("type", "pic")
+                    addQueryParameter("id", picId.toString())
+                }
+            } else {
+                ""
+            }
+            val lrcEndpoint = buildUrl {
+                addQueryParameter("server", SERVER_NETEASE)
+                addQueryParameter("type", "lrc")
+                addQueryParameter("id", idText)
+            }
+            val artist = item.artists.orEmpty()
+                .mapNotNull { it.name?.takeIf(String::isNotBlank) }
+                .joinToString("/")
+                .ifBlank { "未知歌手" }
+            Song(
+                name = item.name?.trim().orEmpty().ifEmpty { "未知歌曲" },
+                artist = artist,
+                url = urlEndpoint,
+                pic = picEndpoint,
+                lrc = lrcEndpoint,
+                server = SERVER_NETEASE
+            )
+        }
     }
 
     /**
@@ -211,6 +317,7 @@ class MetingApi(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.qijieya.cn/meting/"
+        private const val NETEASE_SEARCH_URL = "https://music.163.com/api/search/get/web"
         private const val SEARCH_MAX_ATTEMPTS = 3
         private const val SEARCH_RETRY_DELAY_MS = 350L
 
@@ -240,10 +347,33 @@ class MetingApi(
          * 通知栏的上一首/下一首才有东西可切。
          */
         fun streamUrl(songUrl: String, br: Int): String {
-            // 去掉已存在的 br 再拼，避免重复参数
+            // 用 HttpUrl 重建，避免 `?br=...` 位于首个参数时拼出无问号的非法地址。
+            val parsed = songUrl.toHttpUrlOrNull()
+            if (parsed != null) {
+                return parsed.newBuilder()
+                    .removeAllQueryParameters("br")
+                    .addQueryParameter("br", br.toString())
+                    .build()
+                    .toString()
+            }
             val cleaned = songUrl.replace(Regex("[?&]br=\\d+"), "")
             val sep = if (cleaned.contains("?")) "&" else "?"
             return "$cleaned${sep}br=$br"
+        }
+
+        /** 设置页音质选项与 ExoPlayer 码率参数之间的唯一映射。 */
+        fun bitrateFromQuality(quality: String): Int = when (quality.trim().lowercase()) {
+            "128" -> BR_128
+            "192" -> BR_192
+            "flac" -> BR_FLAC
+            else -> BR_320
+        }
+
+        fun qualityFromBitrate(br: Int): String = when (br) {
+            BR_128 -> "128"
+            BR_192 -> "192"
+            BR_FLAC -> "flac"
+            else -> "320"
         }
 
         val defaultClient: OkHttpClient = OkHttpClient.Builder()
@@ -254,5 +384,29 @@ class MetingApi(
     }
 }
 
-/** 复用 OkHttp 的 Call 取消能力（预留给未来做请求取消）。 */
+private data class NeteaseSearchResponse(
+    val code: Int = 0,
+    val result: NeteaseSearchResult? = null
+)
+
+private data class NeteaseSearchResult(
+    val songs: List<NeteaseSearchSong>? = null
+)
+
+private data class NeteaseSearchSong(
+    val id: Long = 0L,
+    val name: String? = null,
+    val artists: List<NeteaseSearchArtist>? = null,
+    val album: NeteaseSearchAlbum? = null
+)
+
+private data class NeteaseSearchArtist(
+    val name: String? = null
+)
+
+private data class NeteaseSearchAlbum(
+    val picId: Long = 0L
+)
+
+/** 复用 OkHttp 的 Call 取消能力。 */
 internal fun Call.cancelQuietly() = runCatching { cancel() }

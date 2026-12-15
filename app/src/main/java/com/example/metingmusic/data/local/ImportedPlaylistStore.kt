@@ -205,21 +205,30 @@ class ImportedPlaylistStore(context: Context) {
 
     /** 从歌单里移除一首歌。 */
     fun removeSong(playlistId: String, songId: String) {
-        val existing = get(playlistId) ?: return
-        if (existing.songs.none { it.id == songId }) return
+        removeSongs(playlistId, listOf(songId))
+    }
+
+    /** 一次移除多首歌，只更新 Flow 和写盘一次。返回实际移除数量。 */
+    fun removeSongs(playlistId: String, songIds: Collection<String>): Int {
+        val ids = songIds.toSet()
+        if (ids.isEmpty()) return 0
+        val existing = get(playlistId) ?: return 0
+        val removed = existing.songs.count { it.id in ids }
+        if (removed == 0) return 0
         mutate { list ->
             list.map {
                 if (it.playlistId == playlistId) {
                     it.copy(
-                        songs = it.songs.filterNot { song -> song.id == songId },
+                        songs = it.songs.filterNot { song -> song.id in ids },
                         manualSongIds = it.manualSongIds.orEmpty()
-                            .filterNot { id -> id == songId }
+                            .filterNot { id -> id in ids }
                     )
                 } else {
                     it
                 }
             }
         }
+        return removed
     }
 
     fun rename(playlistId: String, name: String) {

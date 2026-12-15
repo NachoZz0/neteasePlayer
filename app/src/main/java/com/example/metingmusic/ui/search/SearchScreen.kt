@@ -149,11 +149,12 @@ fun SearchScreen(
                 )
 
                 state.results.isEmpty() && state.hasSearched -> Text(
-                    text = "没有找到相关歌曲",
+                    text = "没有找到相关歌曲\n第三方搜索接口可能暂时不稳定，可稍后重试或使用歌单导入",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(32.dp)
+                        .padding(32.dp),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
 
                 state.results.isEmpty() -> EmptyHint()

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.DownloadForOffline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -30,7 +31,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.metingmusic.ui.theme.clickableNoRipple
-import androidx.compose.material.icons.filled.OpenInNew
 
 /**
  * 歌单详情的二级菜单。
@@ -129,7 +129,7 @@ fun PlaylistMenuSheet(
             )
 
             PlaylistMenuRow(
-                icon = Icons.Default.OpenInNew,
+                icon = Icons.AutoMirrored.Filled.OpenInNew,
                 title = "在网易云打开",
                 subtitle = "跳转到网易云网页版查看这张歌单",
                 onClick = {

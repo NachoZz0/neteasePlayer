@@ -19,10 +19,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
+import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -59,11 +60,14 @@ class DownloadManager(context: Context) {
     /**
      * 每个下载任务对应的 Job。
      *
-     * 取消下载必须靠取消协程来做：OkHttp 的同步 `execute()` 在协程被取消时，
-     * 会在 `input.read()` 处抛出 CancellationException 把连接一起关掉，
-     * 光把状态改成「已取消」是停不掉实际网络传输的。
+     * 取消下载会同时 cancel OkHttp Call 和协程：前者立刻关闭阻塞中的流，
+     * 后者阻止后续分块继续写入。两者缺一，都可能让取消延迟到读超时才生效。
      */
     private val jobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val calls = java.util.concurrent.ConcurrentHashMap<String, Call>()
+
+    /** 下载库状态与 SharedPreferences 的所有读改写都在同一把锁内，避免并发完成时互相覆盖。 */
+    private val libraryLock = Any()
 
     /** 下载目录，播放器读本地文件时也用它拼路径。 */
     val downloadDir: File
@@ -90,23 +94,41 @@ class DownloadManager(context: Context) {
         bitrate: Int,
         originPlaylistId: String? = null,
         originPlaylistName: String? = null
-    ) {
+    ): Boolean {
         val id = song.id
-        // 已在下载或已下载完成，直接忽略，避免重复任务
-        val current = _library.value.taskOf(id)
-        if (current is DownloadState.Downloading || current is DownloadState.Done) return
-        if (_library.value.isDownloaded(id)) return
+        val request = runCatching {
+            Request.Builder()
+                .url(streamUrl)
+                .header("User-Agent", USER_AGENT)
+                .build()
+        }.getOrElse { e ->
+            setTask(id, DownloadState.Failed(e.message ?: "下载地址无效", song))
+            return false
+        }
 
+        // 检查与占位必须在启动协程之前原子完成；否则快速点两次会启动两个任务写同一个 .part。
+        val accepted = synchronized(libraryLock) {
+            val lib = _library.value
+            val current = lib.taskOf(id)
+            if (current is DownloadState.Downloading ||
+                current is DownloadState.Done ||
+                lib.isDownloaded(id)
+            ) {
+                false
+            } else {
+                _library.value = lib.copy(
+                    tasks = lib.tasks + (id to DownloadState.Downloading(0, song))
+                )
+                true
+            }
+        }
+        if (!accepted) return false
+
+        val call = client.newCall(request)
+        val partFile = File(downloadDir, buildPartFileName(id))
         val job = scope.launch {
-            setTask(id, DownloadState.Downloading(0, song))
-            val partFile = File(downloadDir, "$id$PART_SUFFIX")
             try {
-                val request = Request.Builder()
-                    .url(streamUrl)
-                    .header("User-Agent", USER_AGENT)
-                    .build()
-
-                client.newCall(request).execute().use { response ->
+                call.execute().use { response ->
                     if (!response.isSuccessful) {
                         throw java.io.IOException("下载失败：HTTP ${response.code}")
                     }
@@ -120,7 +142,7 @@ class DownloadManager(context: Context) {
                             var downloaded = 0L
                             var lastPercent = -1
                             while (true) {
-                                // 协程被取消时这里会抛 CancellationException，连接随之关闭
+                                // 每个数据块之间检查一次；阻塞中的 read 由 cancel() 关闭 Call 唤醒。
                                 if (!isActive) throw CancellationException("已取消")
                                 val read = input.read(buffer)
                                 if (read == -1) break
@@ -163,27 +185,45 @@ class DownloadManager(context: Context) {
                         originPlaylistId = originPlaylistId,
                         originPlaylistName = originPlaylistName
                     )
-                    val updated = _library.value.songs.filterNot { it.song.id == id } + record
-                    writeLibrary(updated)
-                    _library.update {
-                        it.copy(
-                            songs = updated,
-                            tasks = it.tasks + (id to DownloadState.Done(record))
+                    synchronized(libraryLock) {
+                        val lib = _library.value
+                        val songs = lib.songs.filterNot { it.song.id == id } + record
+                        // 状态与磁盘快照来自同一个锁内版本，不会在并发完成时丢失别的歌曲。
+                        writeLibrary(songs)
+                        _library.value = lib.copy(
+                            songs = songs,
+                            tasks = lib.tasks + (id to DownloadState.Done(record))
                         )
                     }
                 }
             } catch (e: CancellationException) {
                 // 用户主动取消：清掉半成品，标记为「已取消」而不是「失败」
                 runCatching { if (partFile.exists()) partFile.delete() }
-                setTask(id, DownloadState.Cancelled(song))
+                // delete() 会先把 jobs[id] 移除；这种情况下不要把已删除任务重新写回来。
+                if (jobs[id] === coroutineContext[Job]) {
+                    setTask(id, DownloadState.Cancelled(song))
+                }
                 throw e
             } catch (e: Exception) {
                 runCatching { if (partFile.exists()) partFile.delete() }
+                // Call.cancel() 可能先让阻塞的 read 抛出 IOException；此时协程也已被取消，
+                // 对用户来说仍是主动取消，不应误报为下载失败。
+                if (!isActive) {
+                    if (jobs[id] === coroutineContext[Job]) {
+                        setTask(id, DownloadState.Cancelled(song))
+                    }
+                    throw CancellationException("已取消", e)
+                }
                 setTask(id, DownloadState.Failed(e.message ?: "下载失败", song))
             }
         }
         jobs[id] = job
-        job.invokeOnCompletion { jobs.remove(id) }
+        calls[id] = call
+        job.invokeOnCompletion {
+            jobs.remove(id, job)
+            calls.remove(id, call)
+        }
+        return true
     }
 
     /**
@@ -193,11 +233,13 @@ class DownloadManager(context: Context) {
      * 批量下载里的 `awaitFinished` 正等着这个任务结束，删掉会让它永远等下去。
      */
     fun cancel(songId: String) {
+        calls[songId]?.cancel()
         jobs[songId]?.cancel()
     }
 
     /** 取消全部正在进行的下载。 */
     fun cancelAll() {
+        calls.keys.toList().forEach { calls[it]?.cancel() }
         jobs.keys.toList().forEach { jobs[it]?.cancel() }
     }
 
@@ -208,18 +250,19 @@ class DownloadManager(context: Context) {
     /** 删除一首已下载的歌（连同音频文件）。 */
     fun delete(songId: String) {
         // 顺带把任务状态清掉：可能是「下载中」被删（先取消），也可能是失败/取消的残留
-        jobs[songId]?.cancel()
-        val record = _library.value.downloadedOf(songId)
-        if (record != null) {
-            runCatching { File(downloadDir, record.fileName).delete() }
-        }
-        val updated = _library.value.songs.filterNot { it.song.id == songId }
-        writeLibrary(updated)
-        _library.update {
-            it.copy(
-                songs = updated,
-                tasks = it.tasks - songId
-            )
+        val removedCall = calls.remove(songId)
+        val removedJob = jobs.remove(songId)
+        removedCall?.cancel()
+        removedJob?.cancel()
+        synchronized(libraryLock) {
+            val lib = _library.value
+            val record = lib.downloadedOf(songId)
+            if (record != null) {
+                runCatching { File(downloadDir, record.fileName).delete() }
+            }
+            val songs = lib.songs.filterNot { it.song.id == songId }
+            writeLibrary(songs)
+            _library.value = lib.copy(songs = songs, tasks = lib.tasks - songId)
         }
     }
 
@@ -238,7 +281,7 @@ class DownloadManager(context: Context) {
      * 下载中的任务不在这里清 —— 那需要走 [cancel] 才能真正停下来。
      */
     fun clearTask(songId: String) {
-        _library.update {
+        mutateLibrary {
             val task = it.taskOf(songId)
             if (task is DownloadState.Failed || task is DownloadState.Cancelled) {
                 it.copy(tasks = it.tasks - songId)
@@ -248,7 +291,7 @@ class DownloadManager(context: Context) {
 
     /** 清掉所有失败/取消的任务状态。 */
     fun clearFinishedTasks() {
-        _library.update {
+        mutateLibrary {
             it.copy(
                 tasks = it.tasks.filterValues { t ->
                     t !is DownloadState.Failed && t !is DownloadState.Cancelled
@@ -265,19 +308,24 @@ class DownloadManager(context: Context) {
      *
      * ⚠️ 「已取消」也算结束：否则用户取消后，批量循环会卡在这一首上永远等下去。
      */
-    suspend fun awaitFinished(songId: String) {
+    suspend fun awaitFinished(songId: String): DownloadState =
         library.first { lib ->
             val task = lib.taskOf(songId)
             task is DownloadState.Done ||
                 task is DownloadState.Failed ||
                 task is DownloadState.Cancelled
-        }
-    }
+        }.taskOf(songId)
 
     // ------------------------------------------------------------ 内部实现
 
     private fun setTask(songId: String, state: DownloadState) {
-        _library.update { it.copy(tasks = it.tasks + (songId to state)) }
+        mutateLibrary { it.copy(tasks = it.tasks + (songId to state)) }
+    }
+
+    private fun mutateLibrary(block: (DownloadLibrary) -> DownloadLibrary) {
+        synchronized(libraryLock) {
+            _library.value = block(_library.value)
+        }
     }
 
     /**
@@ -294,7 +342,11 @@ class DownloadManager(context: Context) {
         val all = runCatching { gson.fromJson<List<DownloadedSong>>(json, type) }
             .getOrNull().orEmpty()
         // 只保留文件仍然存在的记录（用户可能手动清理过目录）
-        return all.filter { File(downloadDir, it.fileName).exists() }
+        return all.filter {
+            it.fileName.isNotBlank() &&
+                File(it.fileName).name == it.fileName &&
+                File(downloadDir, it.fileName).exists()
+        }
     }
 
     private fun writeLibrary(list: List<DownloadedSong>) {
@@ -324,6 +376,14 @@ class DownloadManager(context: Context) {
             return "$safeName-$safeArtist-$safeId$AUDIO_SUFFIX"
         }
 
+        /** 临时文件只使用固定长度哈希，不把第三方接口返回的歌曲 id 直接拼进路径。 */
+        internal fun buildPartFileName(songId: String): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(songId.toByteArray(Charsets.UTF_8))
+            val hash = digest.take(16).joinToString("") { "%02x".format(it) }
+            return "$hash$PART_SUFFIX"
+        }
+
         private fun sanitizePart(raw: String, fallback: String, maxLen: Int): String {
             val cleaned = raw
                 .replace(ILLEGAL_FILENAME_CHARS, "_")
@@ -335,15 +395,24 @@ class DownloadManager(context: Context) {
 
         internal fun looksLikeAudioFile(file: File): Boolean = runCatching {
             if (file.length() < 4) return false
-            val header = ByteArray(4)
-            file.inputStream().use { it.read(header) }
+            val header = ByteArray(12)
+            val read = file.inputStream().use { it.read(header) }
+            if (read < 4) return false
             val isId3 = header[0] == 0x49.toByte() && header[1] == 0x44.toByte() && header[2] == 0x33.toByte()
             val isMp3Frame = header[0] == 0xFF.toByte() && (header[1].toInt() and 0xE0) == 0xE0
             val isFlac = header[0] == 0x66.toByte() && header[1] == 0x4C.toByte() &&
                 header[2] == 0x61.toByte() && header[3] == 0x43.toByte()
-            val isM4a = header[0] == 0x00.toByte() && header[1] == 0x00.toByte() &&
-                header[2] == 0x00.toByte() && header[3] == 0x20.toByte()
-            isId3 || isMp3Frame || isFlac || isM4a
+            val isOgg = header[0] == 0x4F.toByte() && header[1] == 0x67.toByte() &&
+                header[2] == 0x67.toByte() && header[3] == 0x53.toByte()
+            val isM4a = read >= 8 && header[4] == 0x66.toByte() && header[5] == 0x74.toByte() &&
+                header[6] == 0x79.toByte() && header[7] == 0x70.toByte()
+            val isWav = read >= 12 &&
+                header[0] == 0x52.toByte() && header[1] == 0x49.toByte() &&
+                header[2] == 0x46.toByte() && header[3] == 0x46.toByte() &&
+                header[8] == 0x57.toByte() && header[9] == 0x41.toByte() &&
+                header[10] == 0x56.toByte() && header[11] == 0x45.toByte()
+            val isAac = header[0] == 0xFF.toByte() && (header[1].toInt() and 0xF6) == 0xF0
+            isId3 || isMp3Frame || isFlac || isOgg || isM4a || isWav || isAac
         }.getOrDefault(false)
 
         @Volatile

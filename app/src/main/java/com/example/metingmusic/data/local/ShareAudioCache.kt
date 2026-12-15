@@ -6,8 +6,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -15,6 +18,7 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * 分享音频的临时缓存目录管理。
@@ -22,13 +26,15 @@ import java.util.concurrent.TimeUnit
  * 与 [DownloadManager] 完全隔离：
  * - 文件存放在 `cacheDir/share_audio/`，不会写入下载库，不会出现在「下载」页面。
  * - 文件名同样采用 `歌名-歌手-歌曲id.mp3`。
- * - 超过 1 小时自动删除，且在应用关闭或下次冷启动时清理全部临时文件。
+ * - 超过 1 小时自动删除；进程下次冷启动时再清理遗留文件。
+ * - 不在 Activity 销毁时立即删除，避免分享目标还没读完 URI 文件就消失。
  */
 class ShareAudioCache(context: Context) {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val expiryJobs = ConcurrentHashMap<String, Job>()
+    private val downloadMutex = Mutex()
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -57,54 +63,66 @@ class ShareAudioCache(context: Context) {
     }
 
     /** 下载音频到临时分享目录，并安排 1 小时后自动删除。 */
-    suspend fun downloadForShare(song: Song, streamUrl: String): File = withContext(Dispatchers.IO) {
-        cleanExpired()
-        val fileName = DownloadManager.buildAudioFileName(song)
-        val partFile = File(shareDir, "${song.id}$PART_SUFFIX")
-        val targetFile = File(shareDir, fileName)
+    suspend fun downloadForShare(song: Song, streamUrl: String): File = downloadMutex.withLock {
+        // 同一个文件可能被连续点两次分享；拿到锁后先复查，避免并发写同一个临时文件。
+        getValidFile(song)?.let { return@withLock it }
+        withContext(Dispatchers.IO) {
+            cleanExpired()
+            val fileName = DownloadManager.buildAudioFileName(song)
+            val partFile = File(shareDir, DownloadManager.buildPartFileName(song.id))
+            val targetFile = File(shareDir, fileName)
 
-        try {
-            val request = Request.Builder()
-                .url(streamUrl)
-                .header("User-Agent", USER_AGENT)
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IOException("下载失败：HTTP ${response.code}")
+            try {
+                val request = Request.Builder()
+                    .url(streamUrl)
+                    .header("User-Agent", USER_AGENT)
+                    .build()
+                val call = client.newCall(request)
+                val cancellationHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause is CancellationException) runCatching { call.cancel() }
                 }
-                val body = response.body ?: throw IOException("下载失败：响应为空")
-                body.byteStream().use { input ->
-                    partFile.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
+
+                try {
+                    call.execute().use { response ->
+                        if (!response.isSuccessful) {
+                            throw IOException("下载失败：HTTP ${response.code}")
                         }
-                        output.flush()
+                        val body = response.body ?: throw IOException("下载失败：响应为空")
+                        body.byteStream().use { input ->
+                            partFile.outputStream().use { output ->
+                                val buffer = ByteArray(64 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    output.write(buffer, 0, read)
+                                }
+                                output.flush()
+                            }
+                        }
                     }
+                } finally {
+                    cancellationHandle?.dispose()
                 }
-            }
 
-            if (!partFile.exists() || partFile.length() == 0L) {
-                throw IOException("下载失败：文件为空")
-            }
-            if (!DownloadManager.looksLikeAudioFile(partFile)) {
-                partFile.delete()
-                throw IOException("下载失败：拿到的不是音频文件")
-            }
+                if (!partFile.exists() || partFile.length() == 0L) {
+                    throw IOException("下载失败：文件为空")
+                }
+                if (!DownloadManager.looksLikeAudioFile(partFile)) {
+                    partFile.delete()
+                    throw IOException("下载失败：拿到的不是音频文件")
+                }
 
-            if (targetFile.exists()) targetFile.delete()
-            if (!partFile.renameTo(targetFile)) {
-                throw IOException("下载失败：无法保存临时文件")
+                if (targetFile.exists()) targetFile.delete()
+                if (!partFile.renameTo(targetFile)) {
+                    throw IOException("下载失败：无法保存临时文件")
+                }
+                targetFile.setLastModified(System.currentTimeMillis())
+                scheduleExpiry(targetFile)
+                targetFile
+            } catch (e: Exception) {
+                runCatching { if (partFile.exists()) partFile.delete() }
+                throw e
             }
-            targetFile.setLastModified(System.currentTimeMillis())
-            scheduleExpiry(targetFile)
-            targetFile
-        } catch (e: Exception) {
-            runCatching { if (partFile.exists()) partFile.delete() }
-            throw e
         }
     }
 

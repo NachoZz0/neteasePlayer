@@ -6,6 +6,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -15,7 +16,6 @@ import androidx.media3.session.MediaSessionService
 import com.example.metingmusic.MainActivity
 import com.example.metingmusic.data.remote.MetingApi
 import com.example.metingmusic.data.local.AppearanceStore
-import com.example.metingmusic.data.local.ShareAudioCache
 
 /**
  * 前台播放服务，承载 ExoPlayer 实例与 MediaSession。
@@ -34,6 +34,7 @@ import com.example.metingmusic.data.local.ShareAudioCache
  * VIP / 下架的歌就会直接卡住（听感是「后台听着听着自己停了」）。
  * 把这段兜底放到服务侧，只要还在播，就一定能续上。
  */
+@androidx.annotation.OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
@@ -128,11 +129,14 @@ class PlaybackService : MediaSessionService() {
             .build()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? =
-        mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+        // 允许系统媒体控件、蓝牙/车机等可信控制器和本应用自己连接；
+        // 拒绝其它第三方应用读取歌曲信息或发送播放控制命令。
+        val allowed = controllerInfo.isTrusted || controllerInfo.packageName == packageName
+        return if (allowed) mediaSession else null
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        ShareAudioCache.get(applicationContext).clearAll()
         val player = mediaSession?.player
         if (player == null || !player.playWhenReady || player.mediaItemCount == 0) {
             stopSelf()

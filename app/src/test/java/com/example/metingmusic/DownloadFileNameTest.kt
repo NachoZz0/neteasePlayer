@@ -3,7 +3,10 @@ package com.example.metingmusic
 import com.example.metingmusic.data.local.DownloadManager
 import com.example.metingmusic.data.model.Song
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class DownloadFileNameTest {
 
@@ -29,5 +32,43 @@ class DownloadFileNameTest {
     fun `歌名或歌手为空时使用兜底名称`() {
         val s = song("   ", "", "12345")
         assertEquals("未知歌曲-未知歌手-12345.mp3", DownloadManager.buildAudioFileName(s))
+    }
+
+    @Test
+    fun `临时文件名使用哈希且不包含路径分隔符`() {
+        val id = "../../shared_prefs/evil&id=1"
+        val name = DownloadManager.buildPartFileName(id)
+
+        assertEquals(name, DownloadManager.buildPartFileName(id))
+        assertTrue(name.endsWith(".part"))
+        assertFalse(name.contains('/'))
+        assertFalse(name.contains('\\'))
+        assertFalse(name.contains(".."))
+    }
+
+    @Test
+    fun `识别常见音频文件头`() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "meting-audio-test").apply { mkdirs() }
+        try {
+            val ogg = File(dir, "sample.part").apply {
+                writeBytes(byteArrayOf(0x4F, 0x67, 0x67, 0x53, 0x00, 0x02))
+            }
+            assertTrue(DownloadManager.looksLikeAudioFile(ogg))
+
+            val m4a = File(dir, "sample-m4a.part").apply {
+                writeBytes(
+                    byteArrayOf(
+                        0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70,
+                        0x4D, 0x34, 0x41, 0x20
+                    )
+                )
+            }
+            assertTrue(DownloadManager.looksLikeAudioFile(m4a))
+
+            val text = File(dir, "sample-text.part").apply { writeText("{\"error\":\"bad\"}") }
+            assertFalse(DownloadManager.looksLikeAudioFile(text))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

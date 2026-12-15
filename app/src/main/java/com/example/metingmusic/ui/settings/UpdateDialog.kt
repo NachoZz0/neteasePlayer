@@ -152,7 +152,7 @@ fun UpdateDialog(
                     ApkDownloadState.Idle -> {
                         Text(
                             text = if (asset != null) {
-                                "安装包 ${formatSize(asset.size)}，下载后会自动打开系统安装器"
+                                    "安装包 ${formatSize(asset.size)}，下载完成后点击「立即安装」"
                             } else {
                                 "这个版本没有附带安装包，请到 Release 页面下载"
                             },

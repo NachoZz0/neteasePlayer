@@ -2,6 +2,7 @@ package com.example.metingmusic.player
 
 import android.content.ComponentName
 import android.content.Context
+import android.annotation.SuppressLint
 import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.media3.common.AudioAttributes
@@ -17,6 +18,7 @@ import com.example.metingmusic.data.local.PlaybackSession
 import com.example.metingmusic.data.local.PlaybackSessionStore
 import com.example.metingmusic.data.local.ShareAudioCache
 import com.example.metingmusic.data.local.SleepTimerStore
+import com.example.metingmusic.data.local.SongProgressStore
 import com.example.metingmusic.data.model.DownloadState
 import com.example.metingmusic.data.model.LyricLine
 import com.example.metingmusic.data.model.Song
@@ -33,9 +35,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import com.google.common.util.concurrent.MoreExecutors
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.cancellation.CancellationException
+import kotlin.math.abs
 
 /** 单首下载的等待上限；超过就跳过，避免一首卡住拖死整批。 */
 private const val DOWNLOAD_ITEM_TIMEOUT_MS = 120_000L
@@ -104,6 +111,8 @@ data class BatchDownloadState(
     /** 已处理（成功或失败）的首数。 */
     val done: Int = 0,
     val total: Int = 0,
+    val succeeded: Int = 0,
+    val failed: Int = 0,
     /** 正在下载哪个歌单 / 单曲，用于提示文案。 */
     val label: String = ""
 ) {
@@ -169,6 +178,7 @@ class PlayerController(private val context: Context) {
     var fadeInMs: Int = 200
     var fadeOutMs: Int = 200
     private var fadeJob: Job? = null
+    private var pendingPauseAfterFade = false
 
     /** 把音量从当前值平滑推到 [target]，结束后执行 [onEnd]。 */
     private fun fadeTo(target: Float, durationMs: Int, onEnd: (() -> Unit)? = null) {
@@ -190,12 +200,21 @@ class PlayerController(private val context: Context) {
             onEnd?.invoke()
         }
     }
+
+    /** 任何用户切歌/重新开播动作都要取消未完成的淡出，否则旧回调会暂停新歌。 */
+    private fun cancelPendingFade(restoreVolume: Boolean = true) {
+        fadeJob?.cancel()
+        fadeJob = null
+        pendingPauseAfterFade = false
+        if (restoreVolume) controller?.volume = 1f
+    }
     private val repository = MusicRepository()
     private val downloadManager = DownloadManager.get(context)
     private val shareCache = ShareAudioCache.get(context)
     private val sessionStore = PlaybackSessionStore.get(context)
     private val sleepStore = SleepTimerStore.get(context)
     private val appearanceStore = AppearanceStore.get(context)
+    private val songProgressStore = SongProgressStore.get(context)
 
     /**
      * 音乐类音频属性。
@@ -221,9 +240,16 @@ class PlayerController(private val context: Context) {
     private var progressJob: Job? = null
     private var sessionJob: Job? = null
     private var sleepJob: Job? = null
+    private val persistMutex = Mutex()
+
+    /** 只有状态或播放进度确实变化时才写会话，避免暂停时仍每 3 秒序列化整条队列。 */
+    private var sessionDirty = false
+    private var lastPersistedPositionMs = -1L
+    private var keepProgressEnabled = appearanceStore.load().keepProgress
 
     /** 批量下载的调度协程；取消下载时用它停掉后续解析。 */
     private var downloadAllJob: Job? = null
+    private val pendingDownloadIds = ConcurrentHashMap.newKeySet<String>()
 
     /** 歌词解析中标记，避免快速切歌时对同一首重复发起请求。 */
     private var lyricsLoadingId: String? = null
@@ -252,6 +278,8 @@ class PlayerController(private val context: Context) {
     private var originalQueue: List<Song>? = null
 
     init {
+        val defaultBitrate = MetingApi.bitrateFromQuality(appearanceStore.load().audioQuality)
+        _state.update { it.copy(bitrate = defaultBitrate) }
         // 回填上次的定时设置（时长 + 是否播完再停）
         _state.update {
             it.copy(
@@ -282,7 +310,7 @@ class PlayerController(private val context: Context) {
     /** 从本地恢复上次的队列与播放模式（不自动播放，等用户手动点）。 */
     private fun restoreSession() {
         val saved = sessionStore.load() ?: return
-        pendingRestorePosition = saved.positionMs
+        pendingRestorePosition = if (keepProgressEnabled) saved.positionMs else 0L
         val mode = runCatching { PlayMode.valueOf(saved.playMode) }.getOrDefault(PlayMode.SEQUENTIAL)
         _state.update {
             it.copy(
@@ -292,14 +320,16 @@ class PlayerController(private val context: Context) {
                 bitrate = saved.bitrate
             )
         }
-        _progress.update { it.copy(positionMs = saved.positionMs) }
+        _progress.update { it.copy(positionMs = pendingRestorePosition) }
+        lastPersistedPositionMs = pendingRestorePosition
+        sessionDirty = false
     }
 
     /**
      * 把队列与播放模式写回磁盘。
      *
-     * 用一个 debounce 循环而不是「每次状态变化就写」—— 播放进度 500ms 就变一次，
-     * 每次都写盘会产生大量无意义的 IO。
+     * 用一个 debounce 循环而不是「每次状态变化就写」—— 只有 dirty 时才落盘，
+     * 真正的 JSON 序列化和写盘放到 IO 线程。
      */
     private fun startSessionLoop() {
         sessionJob?.cancel()
@@ -311,18 +341,47 @@ class PlayerController(private val context: Context) {
         }
     }
 
-    private fun persistSession() {
+    private fun persistSession(force: Boolean = false) {
         val s = _state.value
         if (s.queue.isEmpty()) return
-        sessionStore.save(
-            PlaybackSession(
-                queue = s.queue,
-                currentIndex = s.currentIndex.coerceIn(0, s.queue.lastIndex),
-                positionMs = controller?.currentPosition ?: _progress.value.positionMs,
-                playMode = s.playMode.name,
-                bitrate = s.bitrate
-            )
+        if (!force && !sessionDirty) return
+
+        val c = controller
+        val livePosition = (c?.currentPosition ?: _progress.value.positionMs).coerceAtLeast(0L)
+        val duration = c?.duration?.coerceAtLeast(0L) ?: 0L
+        val nearEnd = duration > 0L && livePosition >= duration - 5_000L
+        val resumePosition = if (keepProgressEnabled && !nearEnd) livePosition else 0L
+        val session = PlaybackSession(
+            queue = s.queue,
+            currentIndex = s.currentIndex.coerceIn(0, s.queue.lastIndex),
+            positionMs = resumePosition,
+            playMode = s.playMode.name,
+            bitrate = s.bitrate
         )
+        val progressSongId = s.currentSong?.id
+        val progressToSave = if (keepProgressEnabled && !nearEnd) livePosition else 0L
+        val removeFinishedProgress = keepProgressEnabled && progressSongId != null && nearEnd
+
+        sessionDirty = false
+        lastPersistedPositionMs = livePosition
+        scope.launch(Dispatchers.IO) {
+            persistMutex.withLock {
+                sessionStore.save(session)
+                if (progressSongId != null) {
+                    when {
+                        removeFinishedProgress -> songProgressStore.remove(progressSongId)
+                        progressToSave > 0L -> songProgressStore.save(progressSongId, progressToSave)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun removeStoredProgress(songId: String) {
+        if (!keepProgressEnabled) return
+        scope.launch(Dispatchers.IO) {
+            persistMutex.withLock { songProgressStore.remove(songId) }
+        }
     }
 
     // ------------------------------------------------------------ 连接 MediaSession
@@ -349,6 +408,7 @@ class PlayerController(private val context: Context) {
                 // 起始位置已经交给 setMediaItems 了，别再让进度循环重复 seek
                 pendingRestorePosition = 0L
             }
+            sessionDirty = false
             // 连接完成前用户就点了歌 —— 现在补上
             pendingPlay?.let { (songs, index) ->
                 pendingPlay = null
@@ -373,28 +433,62 @@ class PlayerController(private val context: Context) {
     }
 
     private val playerListener = object : Player.Listener {
-        override fun onIsPlayingChanged(isPlaying: Boolean) = syncState()
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (!isPlaying) {
+                // 暂停/播完时立即落一次盘，不必等 3 秒循环。
+                sessionDirty = true
+                persistSession()
+            }
+            syncState()
+        }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             _state.update { it.copy(isBuffering = playbackState == Player.STATE_BUFFERING) }
+            if (playbackState == Player.STATE_ENDED) {
+                pauseIfFinishingCurrentSong()
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val id = mediaItem?.mediaId ?: return
-            val index = _state.value.queue.indexOfFirst { it.id == id }
+            val previousSongId = _state.value.currentSong?.id
+            if (previousSongId != null &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+            ) {
+                // 自然播完的歌曲下次从 0 开始，而不是续播到结尾。
+                removeStoredProgress(previousSongId)
+            }
+            if (pendingPauseAfterFade &&
+                reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
+            ) {
+                cancelPendingFade()
+            }
+            val queue = _state.value.queue
+            val liveIndex = controller?.currentMediaItemIndex ?: -1
+            val index = if (liveIndex in queue.indices && queue[liveIndex].id == id) {
+                liveIndex
+            } else {
+                // 兼容极少数回调时序异常；正常情况下不再用 indexOfFirst，避免重复歌曲定位到第一项。
+                queue.indexOfFirst { it.id == id }
+            }
             if (index >= 0) {
                 _state.update { it.copy(currentIndex = index) }
                 _progress.update { it.copy(positionMs = 0L) }
                 loadLyrics(_state.value.queue[index])
             }
+            sessionDirty = true
+            lastPersistedPositionMs = 0L
             syncDownloadedFlag()
             syncState()
 
             // 定时到点且要求「播完当前歌曲再暂停」：此刻正好是那一首的结尾
-            if (pauseAfterCurrentSong && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                pauseAfterCurrentSong = false
-                controller?.pause()
-                cancelSleepTimer()
+            if (pauseAfterCurrentSong &&
+                (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+            ) {
+                pauseIfFinishingCurrentSong()
             }
         }
 
@@ -408,7 +502,13 @@ class PlayerController(private val context: Context) {
          */
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             val failedName = _state.value.currentSong?.name ?: "当前歌曲"
-            _state.update { it.copy(error = "「$failedName」无法播放，已自动跳过") }
+            val willTryNext = appearanceStore.load().skipOnError && _state.value.queue.size > 1
+            val message = if (willTryNext) {
+                "「$failedName」无法播放，将自动尝试下一首"
+            } else {
+                "「$failedName」无法播放，已暂停"
+            }
+            _state.update { it.copy(error = message) }
         }
     }
 
@@ -512,7 +612,7 @@ class PlayerController(private val context: Context) {
      */
     private fun swapQueue(ordered: List<Song>, anchorIndex: Int) {
         val c = controller ?: return
-        val wasPlaying = c.isPlaying
+        val wasPlaying = c.playWhenReady
         val pos = c.currentPosition.coerceAtLeast(0L)
 
         _state.update { it.copy(queue = ordered, currentIndex = anchorIndex) }
@@ -528,6 +628,16 @@ class PlayerController(private val context: Context) {
         return listOf(first) + rest
     }
 
+    private fun resumePositionFor(song: Song): Long =
+        if (keepProgressEnabled) songProgressStore.get(song.id) else 0L
+
+    private fun persistBeforeQueueChange() {
+        if (_state.value.queue.isNotEmpty()) {
+            sessionDirty = true
+            persistSession()
+        }
+    }
+
     /** 保持当前曲目与进度，重建播放列表（音质变更、某首歌刚下载完时用）。 */
     private fun rebuildQueueInPlayer() {
         val c = controller ?: return
@@ -535,7 +645,7 @@ class PlayerController(private val context: Context) {
         if (s.queue.isEmpty()) return
         val index = s.currentIndex.coerceIn(0, s.queue.lastIndex)
         val position = c.currentPosition.coerceAtLeast(0L)
-        val wasPlaying = c.isPlaying
+        val wasPlaying = c.playWhenReady
         c.setMediaItems(buildMediaItems(s.queue), index, position)
         c.prepare()
         if (wasPlaying) c.play()
@@ -552,8 +662,11 @@ class PlayerController(private val context: Context) {
             // 会话还没连上，先记下来，连上后立刻执行
             pendingPlay = songs to startIndex
             _state.update { it.copy(queue = songs, currentIndex = startIndex, error = null) }
+            sessionDirty = true
             return
         }
+        persistBeforeQueueChange()
+        cancelPendingFade(restoreVolume = false)
         val start = startIndex.coerceIn(0, songs.lastIndex)
         pendingRestorePosition = 0L
 
@@ -570,19 +683,26 @@ class PlayerController(private val context: Context) {
             index = start
         }
 
+        val startPosition = resumePositionFor(ordered[index])
         _state.update { it.copy(queue = ordered, currentIndex = index, error = null) }
-        _progress.update { it.copy(positionMs = 0L) }
+        _progress.update { it.copy(positionMs = startPosition, durationMs = 0L) }
 
-        c.setMediaItems(buildMediaItems(ordered), index, 0L)
+        c.setMediaItems(buildMediaItems(ordered), index, startPosition)
         c.prepare()
+        c.volume = 0f
         c.play()
+        fadeTo(1f, fadeInMs)
         applyPlayMode()
         loadLyrics(ordered[index])
+        sessionDirty = true
     }
 
     fun playAt(index: Int) {
         val c = controller ?: return
         val song = _state.value.queue.getOrNull(index) ?: return
+        persistBeforeQueueChange()
+        cancelPendingFade(restoreVolume = false)
+        val startPosition = resumePositionFor(song)
 
         // 随机模式下点列表里的某首：把它挪到最前，后面的顺序保持不变
         if (_state.value.playMode == PlayMode.SHUFFLE && index != 0) {
@@ -595,32 +715,52 @@ class PlayerController(private val context: Context) {
                     originalQueue = listOf(song) + orig.filterIndexed { i, _ -> i != origIndex }
                 }
             }
-            swapQueue(reordered, anchorIndex = 0)
-            _progress.update { it.copy(positionMs = 0L) }
+            _state.update { it.copy(queue = reordered, currentIndex = 0, error = null) }
+            _progress.update { it.copy(positionMs = startPosition, durationMs = 0L) }
+            c.setMediaItems(buildMediaItems(reordered), 0, startPosition)
+            c.prepare()
+            c.volume = 0f
+            c.play()
+            fadeTo(1f, fadeInMs)
             loadLyrics(song)
+            sessionDirty = true
             return
         }
 
         _state.update { it.copy(currentIndex = index, error = null) }
-        _progress.update { it.copy(positionMs = 0L) }
+        _progress.update { it.copy(positionMs = startPosition, durationMs = 0L) }
         // 播放列表和队列是一一对应的，直接按索引 seek 即可
-        c.seekTo(index, 0L)
+        c.seekTo(index, startPosition)
         c.prepare()
         c.volume = 0f
         c.play()
         fadeTo(1f, fadeInMs)
         loadLyrics(song)
+        sessionDirty = true
     }
 
     fun togglePlayPause() {
         val c = controller ?: return
+        // 淡出还没结束时用户又点了一次：取消暂停，平滑回到正在播放。
+        if (pendingPauseAfterFade) {
+            pendingPauseAfterFade = false
+            fadeTo(1f, fadeInMs)
+            return
+        }
         when {
             // 淡出后再真正暂停，避免"啪"一下静音
-            c.isPlaying -> {
+            c.playWhenReady -> {
+                pendingPauseAfterFade = true
                 fadeTo(0f, fadeOutMs) {
-                    c.pause()
-                    // 恢复音量，否则下次播放会从静音开始
-                    c.volume = 1f
+                    if (pendingPauseAfterFade && controller === c) {
+                        pendingPauseAfterFade = false
+                        c.pause()
+                        // 恢复音量，否则下次播放会从静音开始
+                        c.volume = 1f
+                        sessionDirty = true
+                        persistSession()
+                        syncState()
+                    }
                 }
                 syncState()
                 return
@@ -636,12 +776,16 @@ class PlayerController(private val context: Context) {
                     )
                 }
                 c.prepare()
+                c.volume = 0f
                 c.play()
+                fadeTo(1f, fadeInMs)
             }
             // 上一首已经放完了：从 0 重新开始，而不是「继续播结尾的静音」
             c.playbackState == Player.STATE_ENDED -> {
                 c.seekTo(0)
+                c.volume = 0f
                 c.play()
+                fadeTo(1f, fadeInMs)
             }
             else -> {
                 c.volume = 0f
@@ -661,6 +805,9 @@ class PlayerController(private val context: Context) {
     fun next() {
         val c = controller ?: return
         if (c.mediaItemCount == 0) return
+        cancelPendingFade()
+        sessionDirty = true
+        persistSession()
         when {
             // 单曲循环下点「下一首」= 重播当前曲（保持与旧版一致）
             _state.value.playMode == PlayMode.SINGLE_LOOP -> replayCurrent()
@@ -677,6 +824,9 @@ class PlayerController(private val context: Context) {
     fun previous() {
         val c = controller ?: return
         if (c.mediaItemCount == 0) return
+        cancelPendingFade()
+        sessionDirty = true
+        persistSession()
         when {
             c.currentPosition > 3_000 -> c.seekTo(0)
             c.hasPreviousMediaItem() -> c.seekToPreviousMediaItem()
@@ -698,6 +848,7 @@ class PlayerController(private val context: Context) {
     fun cyclePlayMode(): PlayMode {
         val next = _state.value.playMode.next
         _state.update { it.copy(playMode = next) }
+        sessionDirty = true
         applyPlayMode()
         return next
     }
@@ -705,13 +856,34 @@ class PlayerController(private val context: Context) {
     fun seekTo(ms: Long) {
         controller?.seekTo(ms)
         _progress.update { it.copy(positionMs = ms) }
+        sessionDirty = true
+        persistSession()
     }
 
     fun setBitrate(br: Int) {
+        val quality = MetingApi.qualityFromBitrate(br)
+        val appearance = appearanceStore.load()
+        if (appearance.audioQuality != quality) {
+            appearanceStore.save(appearance.copy(audioQuality = quality))
+        }
         if (_state.value.bitrate == br) return
         _state.update { it.copy(bitrate = br) }
+        sessionDirty = true
         // 音质是拼在 URL 里的，必须重建播放列表才能生效（保持当前曲目与进度）
         rebuildQueueInPlayer()
+    }
+
+    /** 与设置页「保留上次进度」保持同步；关闭时同时清掉历史进度。 */
+    fun setKeepProgressEnabled(enabled: Boolean) {
+        keepProgressEnabled = enabled
+        if (enabled) {
+            sessionDirty = true
+            persistSession()
+        } else {
+            songProgressStore.clear()
+            sessionDirty = true
+            persistSession()
+        }
     }
 
     fun clearError() = _state.update { it.copy(error = null) }
@@ -763,23 +935,39 @@ class PlayerController(private val context: Context) {
         }
 
         sleepJob = scope.launch {
-            var remaining = safeMinutes * 60_000L
-            while (remaining > 0) {
+            val total = safeMinutes * 60_000L
+            val deadline = android.os.SystemClock.elapsedRealtime() + total
+            while (true) {
                 delay(1_000)
-                remaining -= 1_000
+                val remaining = (deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
                 _state.update { it.copy(sleepTimer = it.sleepTimer.copy(remainingMs = remaining)) }
+                if (remaining == 0L) break
             }
             // 时间到
             val finish = _state.value.sleepTimer.finishCurrentSong
-            if (finish && controller?.isPlaying == true) {
-                // 标记一下，等这首放完再暂停（在 onMediaItemTransition 里处理）
+            val player = controller
+            if (finish && player?.playWhenReady == true && player.playbackState != Player.STATE_ENDED) {
+                // 标记一下，等这首自然结束/单曲循环重播时在监听器里暂停。
                 pauseAfterCurrentSong = true
             } else {
-                controller?.pause()
+                player?.pause()
                 cancelSleepTimer()
             }
             syncState()
         }
+    }
+
+    /** 当前歌曲自然播放完（含顺序末曲、单曲循环）后执行睡眠定时暂停。 */
+    private fun pauseIfFinishingCurrentSong() {
+        if (!pauseAfterCurrentSong) return
+        pauseAfterCurrentSong = false
+        pendingPauseAfterFade = false
+        controller?.run {
+            pause()
+            volume = 1f
+        }
+        cancelSleepTimer()
+        syncState()
     }
 
     /** 关闭定时播放。 */
@@ -816,7 +1004,7 @@ class PlayerController(private val context: Context) {
     /**
      * 准备要分享的音频文件。
      * - 若已永久下载到本地，直接复用该文件。
-     * - 否则下载到临时分享缓存（不进入「下载」列表，1 小时或退出应用时自动清理）。
+     * - 否则下载到临时分享缓存（不进入「下载」列表，1 小时或下次冷启动时自动清理）。
      */
     suspend fun prepareShareAudio(song: Song): Result<File> {
         downloadManager.localPathOf(song.id)?.let { path ->
@@ -825,15 +1013,18 @@ class PlayerController(private val context: Context) {
         shareCache.getValidFile(song)?.let { cached ->
             return Result.success(cached)
         }
-        return repository.resolve(song, _state.value.bitrate).mapCatching { track ->
-            shareCache.downloadForShare(song, track.streamUrl)
+        val stream = repository.resolveAudioUrl(song, _state.value.bitrate)
+            .getOrElse { return Result.failure(it) }
+        return try {
+            Result.success(shareCache.downloadForShare(song, stream))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
-    fun downloadCurrent() {
-        val song = _state.value.currentSong ?: return
-        download(song)
-    }
+    fun downloadCurrent(): Boolean = _state.value.currentSong?.let(::download) ?: false
 
     /**
      * 下载指定歌曲。
@@ -848,26 +1039,40 @@ class PlayerController(private val context: Context) {
         song: Song,
         originPlaylistId: String? = null,
         originPlaylistName: String? = null
-    ) {
+    ): Boolean {
         if (downloadManager.isDownloaded(song.id)) {
             _state.update { it.copy(error = "「${song.name}」已经下载过了") }
-            return
+            return false
         }
+        if (downloadManager.library.value.taskOf(song.id) is DownloadState.Downloading) {
+            _state.update { it.copy(error = "「${song.name}」正在下载中") }
+            return false
+        }
+        if (!pendingDownloadIds.add(song.id)) {
+            _state.update { it.copy(error = "「${song.name}」正在准备下载") }
+            return false
+        }
+        val bitrate = _state.value.bitrate
         scope.launch {
-            repository.resolve(song, _state.value.bitrate)
-                .onSuccess { track ->
-                    downloadManager.download(
-                        song = song,
-                        streamUrl = track.streamUrl,
-                        bitrate = _state.value.bitrate,
-                        originPlaylistId = originPlaylistId,
-                        originPlaylistName = originPlaylistName
-                    )
-                }
-                .onFailure { e ->
-                    _state.update { it.copy(error = e.message ?: "无法下载：解析失败") }
-                }
+            try {
+                repository.resolveAudioUrl(song, bitrate)
+                    .onSuccess { stream ->
+                        downloadManager.download(
+                            song = song,
+                            streamUrl = stream,
+                            bitrate = bitrate,
+                            originPlaylistId = originPlaylistId,
+                            originPlaylistName = originPlaylistName
+                        )
+                    }
+                    .onFailure { e ->
+                        _state.update { it.copy(error = e.message ?: "无法下载：解析失败") }
+                    }
+            } finally {
+                pendingDownloadIds.remove(song.id)
+            }
         }
+        return true
     }
 
     /**
@@ -883,7 +1088,8 @@ class PlayerController(private val context: Context) {
         songs: List<Song>,
         label: String = "",
         playlistId: String? = null,
-        onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+        onProgress: (done: Int, total: Int, succeeded: Int, failed: Int) -> Unit =
+            { _, _, _, _ -> }
     ) {
         if (songs.isEmpty()) return
         downloadAllJob?.cancel()
@@ -899,26 +1105,41 @@ class PlayerController(private val context: Context) {
             }
             _batchDownload.update { it.copy(done = 0, total = total) }
 
+            var succeeded = 0
+            var failed = 0
             pending.forEachIndexed { i, song ->
                 // 用户中途点了取消 —— 立刻停手，不再解析后续的歌
                 if (!isActive) return@launch
-                repository.resolve(song, _state.value.bitrate).onSuccess { track ->
+                val bitrate = _state.value.bitrate
+                var itemSucceeded = false
+                repository.resolveAudioUrl(song, bitrate).onSuccess { stream ->
                     downloadManager.download(
                         song = song,
-                        streamUrl = track.streamUrl,
-                        bitrate = _state.value.bitrate,
+                        streamUrl = stream,
+                        bitrate = bitrate,
                         // 记下来源歌单，下载页才能按歌单分组
                         originPlaylistId = playlistId,
                         originPlaylistName = label.ifBlank { null }
                     )
                     // 等这一首真正落盘，把并发收敛成串行。
                     // 加超时是因为：万一某个下载卡住不动，不能让整批永远停在这一首上。
-                    withTimeoutOrNull(DOWNLOAD_ITEM_TIMEOUT_MS) {
-                        downloadManager.awaitFinished(song.id)
+                    val currentTask = downloadManager.library.value.taskOf(song.id)
+                    if (currentTask is DownloadState.Downloading) {
+                        val finished = withTimeoutOrNull(DOWNLOAD_ITEM_TIMEOUT_MS) {
+                            downloadManager.awaitFinished(song.id)
+                        }
+                        itemSucceeded = finished is DownloadState.Done ||
+                            downloadManager.isDownloaded(song.id)
+                    } else {
+                        itemSucceeded = currentTask is DownloadState.Done ||
+                            downloadManager.isDownloaded(song.id)
                     }
                 }
-                _batchDownload.update { it.copy(done = i + 1) }
-                onProgress(i + 1, total)
+                if (itemSucceeded) succeeded++ else failed++
+                _batchDownload.update {
+                    it.copy(done = i + 1, succeeded = succeeded, failed = failed)
+                }
+                onProgress(i + 1, total, succeeded, failed)
             }
             _batchDownload.value = BatchDownloadState()
             downloadAllJob = null
@@ -992,11 +1213,19 @@ class PlayerController(private val context: Context) {
         progressJob = scope.launch {
             while (true) {
                 controller?.let { c ->
+                    val position = c.currentPosition.coerceAtLeast(0L)
+                    val duration = c.duration.coerceAtLeast(0L)
                     _progress.update {
                         it.copy(
-                            positionMs = c.currentPosition.coerceAtLeast(0L),
-                            durationMs = c.duration.coerceAtLeast(0L)
+                            positionMs = position,
+                            durationMs = duration
                         )
+                    }
+                    val nearEnd = duration > 0L && position >= duration - 5_000L
+                    if (keepProgressEnabled && c.isPlaying && !nearEnd &&
+                        abs(position - lastPersistedPositionMs) >= 1_000L
+                    ) {
+                        sessionDirty = true
                     }
                 }
                 delay(500)
@@ -1006,7 +1235,8 @@ class PlayerController(private val context: Context) {
 
     fun release() {
         // 退场前把当前进度落盘，下次冷启动能续上
-        persistSession()
+        sessionDirty = true
+        persistSession(force = true)
         progressJob?.cancel()
         sessionJob?.cancel()
         sleepJob?.cancel()
@@ -1019,6 +1249,7 @@ class PlayerController(private val context: Context) {
 }
 
 /** 供 UI 层构建播放器实例用的工厂，保证 Context 只被持有在 Application 层。 */
+@SuppressLint("StaticFieldLeak")
 object PlayerHolder {
     @Volatile
     private var instance: PlayerController? = null

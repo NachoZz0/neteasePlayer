@@ -4,7 +4,7 @@
 
 支持搜索播放、导入网易云歌单、全屏歌词、后台播放等完整能力。
 
-当前版本 1.4.1，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 1.4.3，变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -12,7 +12,7 @@
 
 | 功能 | 说明 |
 | --- | --- |
-| 歌曲搜索 | 输入关键词实时搜索（400ms 防抖），支持分页 |
+| 歌曲搜索 | 输入关键词实时搜索（400ms 防抖） |
 | **歌单导入** | 输入网易云歌单号或粘贴分享链接，一键拉取整个歌单 |
 | 歌单收藏 | 搜索结果可「添加到歌单」，自建歌单本地持久化 |
 | **歌单内搜索** | 顶栏放大镜展开，按歌名 / 歌手过滤，保留原始队列位置 |
@@ -109,7 +109,7 @@ MetingMusicPlayer/
 │           ├── GlassCapability.kt      #   模糊能力检测
 │           ├── BackgroundImage.kt      #   背景图导入与存储
 │           └── Modifiers.kt            #   clickableNoRipple 等共享修饰符
-├── app/src/test/                       # 62 个单元测试
+├── app/src/test/                       # 69 个单元测试
 │   ├── LrcParserTest.kt                #   歌词解析（8）
 │   ├── PlaylistIdParserTest.kt         #   歌单号提取（10）
 │   ├── ShareLinkParserTest.kt          #   分享链接解析（8）
@@ -117,7 +117,9 @@ MetingMusicPlayer/
 │   ├── UpdateCheckTest.kt              #   版本比较（9）
 │   ├── DownloadGroupingTest.kt         #   下载分组（9）
 │   ├── RefreshMergeTest.kt             #   刷新合并（6）
-│   └── SavedPlaylistMigrationTest.kt   #   歌单迁移（4）
+│   ├── SavedPlaylistMigrationTest.kt   #   歌单迁移（4）
+│   ├── DownloadFileNameTest.kt         #   下载文件名与音频头（5）
+│   └── PlaybackSettingsTest.kt         #   音质映射与播放地址（2）
 └── gradle/libs.versions.toml           # 依赖版本集中管理
 ```
 
@@ -217,7 +219,7 @@ cd MetingMusicPlayer
 # 开发调试包
 ./gradlew assembleDebug
 
-# 运行单元测试（62 个）
+# 运行单元测试（69 个）
 ./gradlew testDebugUnitTest
 
 # 正式发布包（已配好签名，见 RELEASE.md）

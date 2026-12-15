@@ -74,7 +74,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.metingmusic.data.local.DisclaimerStore
 import com.example.metingmusic.data.local.SavedPlaylist
-import com.example.metingmusic.data.local.ShareAudioCache
 import com.example.metingmusic.data.model.DownloadState
 import com.example.metingmusic.data.model.Song
 import com.example.metingmusic.data.remote.NoticeApi
@@ -264,11 +263,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onDestroy() {
-        if (!isChangingConfigurations) {
-            ShareAudioCache.get(applicationContext).clearAll()
-        }
-        super.onDestroy()
+}
+
+private fun batchCompletionMessage(label: String, succeeded: Int, failed: Int): String {
+    val target = label.ifBlank { "下载任务" }
+    return when {
+        failed == 0 -> "「$target」已下载 $succeeded 首"
+        succeeded == 0 -> "「$target」下载失败 $failed 首"
+        else -> "「$target」完成：成功 $succeeded 首，失败 $failed 首"
     }
 }
 
@@ -561,7 +563,11 @@ private fun MusicApp(
                             controller.playAll(list, index)
                         },
                         onOpenPlayer = { showPlayer = true },
-                        onDownload = { controller.download(it) },
+                        onDownload = { song ->
+                            if (controller.download(song)) {
+                                toast("开始准备下载「${song.name}」")
+                            }
+                        },
                         onAddToPlaylist = { songToAdd = it },
                         isDownloaded = { controller.isDownloaded(it) },
                         contentBottomPadding = PaddingValues(bottom = bottomInset)
@@ -602,8 +608,10 @@ private fun MusicApp(
                                 songs = importState.songs,
                                 label = importState.name,
                                 playlistId = importState.playlistId
-                            ) { done, total ->
-                                if (done == total) toast("「${importState.name}」已下载 $total 首")
+                            ) { done, total, succeeded, failed ->
+                                if (done == total) {
+                                    toast(batchCompletionMessage(importState.name, succeeded, failed))
+                                }
                             }
                         },
                         onShare = { playlistId ->
@@ -661,8 +669,10 @@ private fun MusicApp(
                                     songs = songs,
                                     label = label,
                                     playlistId = playlistId
-                                ) { done, total ->
-                                    if (done == total) toast("「$label」已下载 $total 首")
+                                ) { done, total, succeeded, failed ->
+                                    if (done == total) {
+                                        toast(batchCompletionMessage(label, succeeded, failed))
+                                    }
                                 }
                             }
                         },
@@ -721,9 +731,11 @@ private fun MusicApp(
                         },
                         onAudioQualityChange = { quality ->
                             onAppearanceChange(appearance.copy(audioQuality = quality))
+                            controller.setBitrate(MetingApi.bitrateFromQuality(quality))
                         },
                         onKeepProgressChange = { enabled ->
                             onAppearanceChange(appearance.copy(keepProgress = enabled))
+                            controller.setKeepProgressEnabled(enabled)
                         },
                         onFadeEnabledChange = { enabled ->
                             onAppearanceChange(appearance.copy(fadeEnabled = enabled))
@@ -835,8 +847,9 @@ private fun MusicApp(
                 onLockedChange = { coverLocked = it },
                 onDownload = {
                     val song = state.currentSong
-                    controller.downloadCurrent()
-                    if (song != null) toast("已将「${song.name}」添加到下载列表")
+                    if (song != null && controller.downloadCurrent()) {
+                        toast("开始准备下载「${song.name}」")
+                    }
                 },
                 onShare = {
                     val song = state.currentSong
@@ -1003,11 +1016,17 @@ private fun MusicApp(
         PlayerMenuSheet(
             state = state,
             onCyclePlayMode = cyclePlayMode,
-            onSelectBitrate = controller::setBitrate,
+            onSelectBitrate = { br ->
+                controller.setBitrate(br)
+                onAppearanceChange(
+                    appearance.copy(audioQuality = MetingApi.qualityFromBitrate(br))
+                )
+            },
             onDownload = {
                 val song = state.currentSong
-                controller.downloadCurrent()
-                if (song != null) toast("已将「${song.name}」添加到下载列表")
+                if (song != null && controller.downloadCurrent()) {
+                    toast("开始准备下载「${song.name}」")
+                }
             },
             onShareSong = {
                 val song = state.currentSong

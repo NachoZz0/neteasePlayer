@@ -174,6 +174,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
      * 导入成功后立刻落盘 —— 这就是「保存歌单」的实现，重启后依然在。
      */
     fun importPlaylist() {
+        if (_playlistState.value.loading) return
         val raw = _playlistState.value.input
         val target = ShareLinkParser.parse(raw)
         if (target !is ShareTarget.Playlist) {
@@ -248,6 +249,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
      * 所以需要一个显式的刷新入口，而不是每次打开都偷偷请求。
      */
     fun refreshPlaylist(playlistId: String) {
+        if (_playlistState.value.refreshing) return
         viewModelScope.launch {
             _playlistState.update { it.copy(refreshing = true, error = null) }
             val existing = importedStore.get(playlistId)
@@ -344,12 +346,12 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 批量移除（多选删除）。只刷新一次列表，避免删十首刷十次。 */
     fun removeSongsFromPlaylist(playlistId: String, songIds: Collection<String>): String {
-        songIds.forEach { importedStore.removeSong(playlistId, it) }
+        val removed = importedStore.removeSongs(playlistId, songIds)
         val updated = importedStore.get(playlistId)
         if (updated == null) {
             // 歌单被删空了就回到列表页，避免停在一个不存在的详情页上
             clearImportedPlaylist()
-            return "已移除 ${songIds.size} 首，歌单已空"
+            return "已移除 $removed 首，歌单已空"
         }
         _playlistState.update {
             it.copy(
@@ -360,7 +362,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
                 error = null
             )
         }
-        return "已从「${updated.name}」移除 ${songIds.size} 首"
+        return if (removed > 0) "已从「${updated.name}」移除 $removed 首" else "没有可移除的歌曲"
     }
 
     fun clearImportedPlaylist() {
@@ -407,6 +409,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     fun importExternal(
         onResolved: (songs: List<Song>, label: String, playlistId: String?) -> Unit
     ) {
+        if (_externalState.value.busy) return
         val text = _externalState.value.input
         val target = ShareLinkParser.parse(text)
         if (target == null) {
