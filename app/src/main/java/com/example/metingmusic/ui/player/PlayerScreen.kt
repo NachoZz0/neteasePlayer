@@ -43,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -57,6 +58,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -137,7 +139,8 @@ fun PlayerScreen(
     onLockedChange: (Boolean) -> Unit,
     onDownload: () -> Unit,
     onShare: () -> Unit,
-    onSleepTimer: () -> Unit
+    onSleepTimer: () -> Unit,
+    onImportLyrics: () -> Unit = {}
 ) {
     val song = state.currentSong
     val progress by progressFlow.collectAsStateWithLifecycle()
@@ -247,6 +250,8 @@ fun PlayerScreen(
                                 LyricsView(
                                     lyrics = state.lyrics,
                                     positionMs = progress.positionMs,
+                                    isLocalUpload = song.isLocalUpload,
+                                    onImportLyrics = onImportLyrics,
                                     onSeek = onSeek
                                 )
                             }
@@ -363,16 +368,31 @@ private fun TopBar(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AsyncImage(
-                        model = state.currentSong?.pic,
-                        contentDescription = "放大封面",
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickableNoRipple(onClick = onCoverClick)
-                    )
+                            .clickableNoRipple(onClick = onCoverClick),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val picUrl = state.currentSong?.pic.orEmpty()
+                        if (picUrl.isNotBlank()) {
+                            AsyncImage(
+                                model = picUrl,
+                                contentDescription = "放大封面",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.MusicNote,
+                                contentDescription = "暂无封面",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                     Spacer(Modifier.width(10.dp))
                     Column(
                         modifier = Modifier.weight(1f),
@@ -454,7 +474,8 @@ private fun TopBar(
 private fun QuickActionsRow(
     onDownload: () -> Unit,
     onShare: () -> Unit,
-    onSleepTimer: () -> Unit
+    onSleepTimer: () -> Unit,
+    onImportLyrics: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
@@ -513,17 +534,39 @@ private fun CoverShowcaseView(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        AsyncImage(
-            model = picUrl,
-            contentDescription = "收起封面",
-            contentScale = ContentScale.Crop,
+        Box(
             modifier = Modifier
                 .size(coverSize)
                 .shadow(elevation = 18.dp, shape = RoundedCornerShape(22.dp))
                 .clip(RoundedCornerShape(22.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant)
-                .clickableNoRipple(onClick = onCoverClick)
-        )
+                .clickableNoRipple(onClick = onCoverClick),
+            contentAlignment = Alignment.Center
+        ) {
+            if (picUrl.isNotBlank()) {
+                AsyncImage(
+                    model = picUrl,
+                    contentDescription = "收起封面",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.size(64.dp)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "暂无封面",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
         Spacer(Modifier.height(22.dp))
         Text(
             text = songName,
@@ -558,6 +601,8 @@ private fun CoverShowcaseView(
 private fun LyricsView(
     lyrics: List<LyricLine>,
     positionMs: Long,
+    isLocalUpload: Boolean,
+    onImportLyrics: () -> Unit,
     onSeek: (Long) -> Unit
 ) {
     if (lyrics.isEmpty()) {
@@ -570,15 +615,27 @@ private fun LyricsView(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "纯音乐或接口未收录",
+                    text = if (isLocalUpload) {
+                        "尚未导入歌词，可添加自定义 LRC 文件"
+                    } else {
+                        "纯音乐或接口未收录"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                 )
+                if (isLocalUpload) {
+                    Spacer(Modifier.height(10.dp))
+                    TextButton(onClick = onImportLyrics) {
+                        Text("导入 LRC 文件")
+                    }
+                }
             }
         }
         return
     }
 
+    val appearance = LocalAppearance.current
+    val fontScale = appearance.lyricFontScale.coerceIn(0.8f, 1.5f)
     val currentIndex = remember(lyrics, positionMs) {
         lyrics.indexOfLast { it.timeMs <= positionMs }.coerceAtLeast(0)
     }
@@ -587,7 +644,7 @@ private fun LyricsView(
     // 只有「手指滑动」才临时关掉景深，自动跟随当前行的滚动不算 ——
     // 否则每换一句歌词都会闪一下（animateScrollToItem 同样会让 isScrollInProgress 为 true）。
     var autoScrolling by remember { mutableStateOf(false) }
-    var depthTarget by remember { mutableStateOf(1f) }
+    var depthTarget by remember { mutableFloatStateOf(1f) }
     LaunchedEffect(listState.isScrollInProgress, autoScrolling) {
         if (listState.isScrollInProgress && !autoScrolling) {
             depthTarget = 0f
@@ -603,7 +660,6 @@ private fun LyricsView(
         label = "lyric-depth"
     )
     // 设置里关掉景深时强度恒为 0（不糊也不按距离变淡）
-    val appearance = LocalAppearance.current
     val depthAmount = if (appearance.lyricDepth) depth else 0f
 
     LaunchedEffect(currentIndex) {
@@ -659,7 +715,7 @@ private fun LyricsView(
                 text = line.text,
                 style = if (isCurrent) MaterialTheme.typography.titleLarge
                 else MaterialTheme.typography.titleMedium,
-                fontSize = (if (isCurrent) 21 else 18).sp,
+                fontSize = ((if (isCurrent) 21f else 18f) * fontScale).sp,
                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                 color = if (isCurrent) MaterialTheme.colorScheme.primary
                 else MaterialTheme.colorScheme.onSurfaceVariant
@@ -673,7 +729,7 @@ private fun LyricsView(
                             )
                     ),
                 textAlign = TextAlign.Start,
-                lineHeight = 30.sp,
+                lineHeight = (30f * fontScale).sp,
                 modifier = Modifier
                     .fillMaxWidth()
                     // 景深：远处的歌词轻微失焦，当前行保持锐利；滑动时一律不糊

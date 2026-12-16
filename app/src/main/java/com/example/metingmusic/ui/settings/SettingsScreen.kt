@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -104,13 +105,14 @@ private val PRESET_COLORS = listOf(
 
 /** 开源仓库地址。 */
 private const val REPO_URL = "https://github.com/NachoZz0/neteasePlayer"
+private const val API_DOC_URL = "https://api.qijieya.cn/meting/"
 
 /**
  * 设置页的三个层级。
  *
  * 用枚举而不是几个布尔量：层级是互斥的，用布尔量会出现「同时打开两个子页」的非法状态。
  */
-private enum class SettingsPage { Main, Theme, Background, Player }
+private enum class SettingsPage { Main, Theme, Background, Player, About }
 
 /**
  * 设置页。
@@ -145,6 +147,8 @@ fun SettingsScreen(
     onSkipOnErrorChange: (Boolean) -> Unit,
     onAllowConcurrentAudioChange: (Boolean) -> Unit,
     onDefaultPlayerViewChange: (String) -> Unit,
+    onLyricFontScaleChange: (Float) -> Unit,
+    onAutoCheckUpdateChange: (Boolean) -> Unit,
     /** 播放页盖在上面时为 true：此时返回键应该归播放页，不能先退二级页。 */
     playerOpen: Boolean = false,
     onBackgroundBlurChange: (Float) -> Unit,
@@ -187,20 +191,10 @@ fun SettingsScreen(
     ) { current ->
         when (current) {
             SettingsPage.Main -> MainPage(
-                appearance = appearance,
-                versionName = versionName,
-                updateState = updateState,
-                onCheckUpdate = onCheckUpdate,
                 onOpenTheme = { page = SettingsPage.Theme },
                 onOpenBackground = { page = SettingsPage.Background },
                 onOpenPlayer = { page = SettingsPage.Player },
-                onOpenRepo = {
-                    runCatching {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL))
-                        )
-                    }
-                },
+                onOpenAbout = { page = SettingsPage.About },
                 contentBottomPadding = contentBottomPadding
             )
 
@@ -227,6 +221,7 @@ fun SettingsScreen(
                 onSkipOnErrorChange = onSkipOnErrorChange,
                 onAllowConcurrentAudioChange = onAllowConcurrentAudioChange,
                 onDefaultPlayerViewChange = onDefaultPlayerViewChange,
+                onLyricFontScaleChange = onLyricFontScaleChange,
                 onBack = { page = SettingsPage.Main },
                 contentBottomPadding = contentBottomPadding
             )
@@ -243,6 +238,16 @@ fun SettingsScreen(
                 onBack = { page = SettingsPage.Main },
                 contentBottomPadding = contentBottomPadding
             )
+
+            SettingsPage.About -> AboutPage(
+                appearance = appearance,
+                versionName = versionName,
+                updateState = updateState,
+                onAutoCheckUpdateChange = onAutoCheckUpdateChange,
+                onCheckUpdate = onCheckUpdate,
+                onBack = { page = SettingsPage.Main },
+                contentBottomPadding = contentBottomPadding
+            )
         }
     }
 }
@@ -251,14 +256,10 @@ fun SettingsScreen(
 
 @Composable
 private fun MainPage(
-    appearance: Appearance,
-    versionName: String,
-    updateState: UpdateUiState,
-    onCheckUpdate: () -> Unit,
     onOpenTheme: () -> Unit,
     onOpenBackground: () -> Unit,
     onOpenPlayer: () -> Unit,
-    onOpenRepo: () -> Unit,
+    onOpenAbout: () -> Unit,
     contentBottomPadding: PaddingValues
 ) {
     LazyColumn(
@@ -288,13 +289,69 @@ private fun MainPage(
                 subtitle = "播放页视觉与交互",
                 onClick = onOpenPlayer
             )
+            EntryRow(
+                icon = Icons.Default.Info,
+                title = "关于",
+                subtitle = "版本 · 音源 · 开源地址 · 检查更新",
+                onClick = onOpenAbout
+            )
+            Spacer(Modifier.height(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun AboutPage(
+    appearance: Appearance,
+    versionName: String,
+    updateState: UpdateUiState,
+    onAutoCheckUpdateChange: (Boolean) -> Unit,
+    onCheckUpdate: () -> Unit,
+    onBack: () -> Unit,
+    contentBottomPadding: PaddingValues
+) {
+    val uriHandler = LocalUriHandler.current
+    LazyColumn(
+        contentPadding = contentPaddingSafe(contentBottomPadding),
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+    ) {
+        item { SubPageTitle(title = "关于", onBack = onBack) }
+
+        item {
+            SectionHeader(icon = Icons.Default.Info, title = "应用信息")
+            InfoRow(label = "版本", value = versionName)
+            SettingRow(
+                title = "音源",
+                subtitle = "Meting API · 点击查看接口文档"
+            ) {
+                TextButton(onClick = {
+                    runCatching { uriHandler.openUri(API_DOC_URL) }
+                }) { Text("接口文档") }
+            }
+            SettingRow(
+                title = "开源地址",
+                subtitle = "github.com/NachoZz0/neteasePlayer"
+            ) {
+                TextButton(onClick = {
+                    runCatching { uriHandler.openUri(REPO_URL) }
+                }) { Text("打开") }
+            }
             Spacer(Modifier.height(22.dp))
         }
 
-        // ---------------- 关于 ----------------
         item {
-            SectionHeader(icon = Icons.Default.Info, title = "关于")
-            InfoRow(label = "版本", value = versionName)
+            SectionHeader(icon = Icons.Default.Refresh, title = "更新")
+            SettingRow(
+                title = "自动检查更新",
+                subtitle = "启动后静默检查 GitHub Release（默认开启）"
+            ) {
+                Switch(
+                    checked = appearance.autoCheckUpdate,
+                    onCheckedChange = onAutoCheckUpdateChange
+                )
+            }
             SettingRow(
                 title = "检查更新",
                 subtitle = when (updateState) {
@@ -311,15 +368,8 @@ private fun MainPage(
                         color = MaterialTheme.colorScheme.primary
                     )
                 } else {
-                    TextButton(onClick = onCheckUpdate) { Text("检查") }
+                    TextButton(onClick = onCheckUpdate) { Text("立即检查") }
                 }
-            }
-            InfoRow(label = "音源", value = "Meting API")
-            SettingRow(
-                title = "开源地址",
-                subtitle = "github.com/NachoZz0/neteasePlayer"
-            ) {
-                TextButton(onClick = onOpenRepo) { Text("打开") }
             }
             Spacer(Modifier.height(20.dp))
         }
@@ -457,6 +507,7 @@ private fun ThemePage(
 private fun PlayerSettingsPage(
     appearance: Appearance,
     onLyricDepthChange: (Boolean) -> Unit,
+    onLyricFontScaleChange: (Float) -> Unit,
     onAudioQualityChange: (String) -> Unit,
     onKeepProgressChange: (Boolean) -> Unit,
     onFadeEnabledChange: (Boolean) -> Unit,
@@ -581,6 +632,25 @@ private fun PlayerSettingsPage(
 
         item {
             SectionHeader(icon = Icons.Default.BlurOn, title = "歌词")
+            val fontScaleKey = when {
+                appearance.lyricFontScale < 0.93f -> "0.85"
+                appearance.lyricFontScale > 1.3f -> "1.4"
+                appearance.lyricFontScale > 1.1f -> "1.2"
+                else -> "1.0"
+            }
+            DropdownSettingRow(
+                title = "歌词字号",
+                subtitle = "调整播放页歌词的显示大小",
+                options = listOf(
+                    "0.85" to "小",
+                    "1.0" to "标准",
+                    "1.2" to "大",
+                    "1.4" to "特大"
+                ),
+                selected = fontScaleKey,
+                onSelect = { onLyricFontScaleChange(it.toFloatOrNull() ?: 1f) }
+            )
+            Spacer(Modifier.height(14.dp))
             SettingRow(
                 title = "景深效果",
                 subtitle = "为未播放歌词添加景深效果"

@@ -17,15 +17,23 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +60,12 @@ fun QueueBottomSheet(
     currentIndex: Int,
     onDismiss: () -> Unit,
     onPlayIndex: (Int) -> Unit,
+    /** 把指定项移到当前曲之后。 */
+    onPlayNext: (Int) -> Unit = {},
+    /** 把 [from] 移到 [to]。 */
+    onMove: (from: Int, to: Int) -> Unit = { _, _ -> },
+    /** 从队列移除一项（当前播放项不允许这样删）。 */
+    onRemove: (Int) -> Unit = {},
     actions: @Composable (Song) -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -125,7 +139,14 @@ fun QueueBottomSheet(
                             song = song,
                             index = index,
                             isCurrent = isCurrent,
+                            canMoveUp = index > 0,
+                            canMoveDown = index < queue.lastIndex,
+                            canRemove = queue.size > 1 && !isCurrent,
                             onClick = { onPlayIndex(index) },
+                            onPlayNext = { onPlayNext(index) },
+                            onMoveUp = { onMove(index, index - 1) },
+                            onMoveDown = { onMove(index, index + 1) },
+                            onRemove = { onRemove(index) },
                             trailing = { actions(song) }
                         )
                     }
@@ -142,9 +163,17 @@ private fun QueueRow(
     song: Song,
     index: Int,
     isCurrent: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    canRemove: Boolean,
     onClick: () -> Unit,
+    onPlayNext: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onRemove: () -> Unit,
     trailing: @Composable () -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -206,6 +235,56 @@ private fun QueueRow(
             )
         }
 
+        Box {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Default.MoreVert,
+                    contentDescription = "队列操作",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                DropdownMenuItem(
+                    text = { Text("下一首播放") },
+                    enabled = !isCurrent,
+                    onClick = {
+                        menuExpanded = false
+                        onPlayNext()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("上移") },
+                    enabled = canMoveUp,
+                    onClick = {
+                        menuExpanded = false
+                        onMoveUp()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("下移") },
+                    enabled = canMoveDown,
+                    onClick = {
+                        menuExpanded = false
+                        onMoveDown()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("移出队列") },
+                    enabled = canRemove,
+                    onClick = {
+                        menuExpanded = false
+                        onRemove()
+                    }
+                )
+            }
+        }
         trailing()
     }
 }

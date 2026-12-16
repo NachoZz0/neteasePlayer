@@ -9,6 +9,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -16,6 +20,7 @@ import androidx.media3.session.MediaSessionService
 import com.example.metingmusic.MainActivity
 import com.example.metingmusic.data.remote.MetingApi
 import com.example.metingmusic.data.local.AppearanceStore
+import java.io.File
 
 /**
  * 前台播放服务，承载 ExoPlayer 实例与 MediaSession。
@@ -38,6 +43,8 @@ import com.example.metingmusic.data.local.AppearanceStore
 class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
+    private var mediaCache: SimpleCache? = null
+    private var mediaCacheDatabase: StandaloneDatabaseProvider? = null
 
     /** 连续失败计数：整个队列都放不出来时不要无限跳歌。 */
     private var consecutiveErrors = 0
@@ -96,7 +103,22 @@ class PlaybackService : MediaSessionService() {
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(20_000)
 
-        val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
+        // 智能离线缓存：ExoPlayer 按稳定接口地址缓存完整响应，LRU 自动淘汰旧内容。
+        // 下载到本地音乐库的文件走 DefaultDataSource 的 file 分支，不重复占缓存。
+        val mediaCacheDir = File(cacheDir, MEDIA_CACHE_DIR)
+        val databaseProvider = StandaloneDatabaseProvider(this)
+        mediaCacheDatabase = databaseProvider
+        val cache = SimpleCache(
+            mediaCacheDir,
+            LeastRecentlyUsedCacheEvictor(MEDIA_CACHE_MAX_BYTES),
+            databaseProvider
+        )
+        mediaCache = cache
+        val cacheFactory = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(httpFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val dataSourceFactory = DefaultDataSource.Factory(this, cacheFactory)
 
         // 音频焦点策略：
         // - 设置里「允许与其他应用同时播放音频」关闭（默认）时接管焦点
@@ -150,11 +172,17 @@ class PlaybackService : MediaSessionService() {
             release()
         }
         mediaSession = null
+        mediaCache?.release()
+        mediaCache = null
+        mediaCacheDatabase?.close()
+        mediaCacheDatabase = null
         super.onDestroy()
     }
 
     private companion object {
         /** 连续失败上限，见 [continuityListener]。 */
         const val MAX_CONSECUTIVE_ERRORS = 8
+        const val MEDIA_CACHE_DIR = "media_cache"
+        const val MEDIA_CACHE_MAX_BYTES = 512L * 1024L * 1024L
     }
 }

@@ -88,6 +88,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
      */
     private var nameTouched = false
 
+
     // ------------------------------------------------------------ 歌曲搜索
 
     fun onKeywordChange(value: String) {
@@ -242,6 +243,7 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+
     /**
      * 刷新已保存的歌单 —— 重新从网络拉一次曲目并更新本地记录。
      *
@@ -315,14 +317,40 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 把一首歌加进歌单。
+     * 把一首或多首歌加进歌单，已有歌曲按 id 自动去重。
      *
      * @return 给用户看的提示文案。
      */
-    fun addSongToPlaylist(playlistId: String, song: Song): String {
-        val added = importedStore.addSongs(playlistId, listOf(song))
+    fun addSongsToPlaylist(playlistId: String, songs: List<Song>): String {
+        if (songs.isEmpty()) return "没有可加入的歌曲"
+        val added = importedStore.addSongs(playlistId, songs)
         val name = importedStore.get(playlistId)?.name ?: "歌单"
-        return if (added > 0) "已把「${song.name}」加入「$name」" else "「$name」里已经有这首歌了"
+        return when {
+            added == 0 -> if (songs.size == 1) {
+                "「$name」里已经有这首歌了"
+            } else {
+                "「$name」里已经有这些歌了"
+            }
+            songs.size == 1 -> "已把「${songs.first().name}」加入「$name」"
+            added < songs.size -> "已把 $added 首歌加入「$name」，${songs.size - added} 首已存在"
+            else -> "已把 $added 首歌加入「$name」"
+        }
+    }
+
+    /** 删除本地音乐文件时同步清理所有歌单中的失效引用。 */
+    fun removeDeletedLocalSong(songId: String): String {
+        val playlistCount = importedStore.removeSongFromAll(songId)
+        _playlistState.update { state ->
+            if (state.songs.any { it.id == songId }) {
+                val songs = state.songs.filterNot { it.id == songId }
+                if (songs.isEmpty()) {
+                    ImportedPlaylistUiState(input = state.input, nameInput = state.nameInput)
+                } else {
+                    state.copy(songs = songs)
+                }
+            } else state
+        }
+        return if (playlistCount > 0) "已同时清理 $playlistCount 个歌单中的引用" else ""
     }
 
     /** 批量删除已保存的歌单（长按多选）。 */
@@ -368,100 +396,6 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
     fun clearImportedPlaylist() {
         _playlistState.update {
             ImportedPlaylistUiState(input = it.input, nameInput = it.nameInput)
-        }
-    }
-
-    // ------------------------------------------------------------ 从外部导入到下载
-
-    /**
-     * 「从外部导入歌曲到下载」的状态。
-     *
-     * 用户粘一条网易云的分享文本（单曲或歌单都行），解析后交给播放器批量下载。
-     */
-    @Immutable
-    data class ExternalImportState(
-        val input: String = "",
-        val busy: Boolean = false,
-        val message: String? = null,
-        val isError: Boolean = false
-    )
-
-    private val _externalState = MutableStateFlow(ExternalImportState())
-    val externalState: StateFlow<ExternalImportState> = _externalState.asStateFlow()
-
-    fun onExternalInputChange(value: String) {
-        _externalState.update { it.copy(input = value, message = null) }
-    }
-
-    fun clearExternalInput() {
-        _externalState.update { ExternalImportState() }
-    }
-
-    /**
-     * 解析输入并回调出要下载的歌曲。
-     *
-     * 用回调而不是把结果塞进 StateFlow：这是一次性的动作（触发下载），
-     * 不是持续状态，塞进流里会变成「重组一次就重新下载一遍」。
-     *
-     * 回调里的 [playlistId] 用于给下载记录标记来源歌单（单曲为 null），
-     * 下载页靠它把歌归到对应的歌单分组里。
-     */
-    fun importExternal(
-        onResolved: (songs: List<Song>, label: String, playlistId: String?) -> Unit
-    ) {
-        if (_externalState.value.busy) return
-        val text = _externalState.value.input
-        val target = ShareLinkParser.parse(text)
-        if (target == null) {
-            _externalState.update {
-                it.copy(message = "没识别出内容，请粘贴网易云的单曲或歌单分享文本", isError = true)
-            }
-            return
-        }
-
-        viewModelScope.launch {
-            _externalState.update { it.copy(busy = true, message = null) }
-            when (target) {
-                is ShareTarget.Song -> {
-                    val song = repository.songById(target.songId, _state.value.server)
-                    if (song == null) {
-                        _externalState.update {
-                            it.copy(busy = false, message = "没找到这首歌，可能已下架", isError = true)
-                        }
-                    } else {
-                        onResolved(listOf(song), song.name, null)
-                        _externalState.update {
-                            it.copy(busy = false, message = "已开始下载「${song.name}」", isError = false)
-                        }
-                    }
-                }
-
-                is ShareTarget.Playlist -> {
-                    repository.playlist(target.playlistId, _state.value.server)
-                        .onSuccess { list ->
-                            if (list.isEmpty()) {
-                                _externalState.update {
-                                    it.copy(busy = false, message = "这个歌单是空的，或歌都不可用", isError = true)
-                                }
-                            } else {
-                                val label = target.name ?: "网易云歌单 ${target.playlistId}"
-                                onResolved(list, label, target.playlistId)
-                                _externalState.update {
-                                    it.copy(
-                                        busy = false,
-                                        message = "已开始下载「$label」共 ${list.size} 首",
-                                        isError = false
-                                    )
-                                }
-                            }
-                        }
-                        .onFailure { e ->
-                            _externalState.update {
-                                it.copy(busy = false, message = e.message ?: "加载失败", isError = true)
-                            }
-                        }
-                }
-            }
         }
     }
 }

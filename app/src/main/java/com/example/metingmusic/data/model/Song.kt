@@ -24,7 +24,14 @@ data class Song(
      * 搜索结果里不含该字段，由 [com.example.metingmusic.data.repository.MusicRepository]
      * 在返回时统一填充；歌单持久化时也会一起存下来，避免重开后无法解析直链。
      */
-    @SerializedName("server") val server: String = ""
+    @SerializedName("server") val server: String = "",
+    /**
+     * 本地导入歌曲的稳定 ID；在线歌曲保持为空，继续从接口 URL 解析。
+     *
+     * 必须声明为可空：Gson 绕过 Kotlin 构造器，老歌单 / 会话 JSON 不含该字段时
+     * 会直接写入 null，声明成非空会在读取歌曲 id 时抛 NPE。
+     */
+    @SerializedName("localId") val localId: String? = null
 ) {
     /**
      * id 的缓存。
@@ -41,11 +48,16 @@ data class Song(
     /** 从 url 接口地址里解析出的歌曲 id，用于做稳定 key 与去重。 */
     val id: String
         get() = cachedId ?: run {
-            val computed = idRegex.find(url)?.groupValues?.getOrNull(1)
-                ?: (name + artist).hashCode().toString()
+            val computed = localId.orEmpty().ifBlank {
+                idRegex.find(url)?.groupValues?.getOrNull(1)
+                    ?: (name + artist).hashCode().toString()
+            }
             cachedId = computed
             computed
         }
+
+    /** 是否是用户从本地文件导入的歌曲。 */
+    val isLocalUpload: Boolean get() = !localId.isNullOrBlank()
 
     /** 歌手名列表，Meting 用 "/" 分隔多歌手。 */
     val artistList: List<String>
@@ -55,6 +67,13 @@ data class Song(
         private val idRegex = Regex("[?&]id=([^&]+)")
     }
 }
+
+/**
+ * 过滤掉本地文件已经不存在（例如卸载重装 / 云备份还原后）的本地导入歌曲。
+ * 在线歌曲不受影响，继续保留。
+ */
+internal fun List<Song>.filterAvailableLocalSongs(isAvailable: (String) -> Boolean): List<Song> =
+    filter { it.localId.isNullOrBlank() || isAvailable(it.id) }
 
 /** LRC 歌词中的一行。 */
 @Immutable

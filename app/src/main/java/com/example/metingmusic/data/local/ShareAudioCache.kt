@@ -52,8 +52,11 @@ class ShareAudioCache(context: Context) {
     /** 若存在未过期的临时分享文件则直接返回，否则返回 null。 */
     fun getValidFile(song: Song): File? {
         cleanExpired()
-        val file = File(shareDir, DownloadManager.buildAudioFileName(song))
-        if (!file.exists() || file.length() == 0L) return null
+        val file = DownloadManager.AUDIO_EXTENSIONS
+            .asSequence()
+            .map { suffix -> File(shareDir, DownloadManager.buildAudioFileName(song, suffix)) }
+            .firstOrNull { it.exists() && it.length() > 0L }
+            ?: return null
         return if (isExpired(file)) {
             runCatching { file.delete() }
             null
@@ -68,9 +71,7 @@ class ShareAudioCache(context: Context) {
         getValidFile(song)?.let { return@withLock it }
         withContext(Dispatchers.IO) {
             cleanExpired()
-            val fileName = DownloadManager.buildAudioFileName(song)
             val partFile = File(shareDir, DownloadManager.buildPartFileName(song.id))
-            val targetFile = File(shareDir, fileName)
 
             try {
                 val request = Request.Builder()
@@ -112,6 +113,10 @@ class ShareAudioCache(context: Context) {
                     throw IOException("下载失败：拿到的不是音频文件")
                 }
 
+                val targetFile = File(
+                    shareDir,
+                    DownloadManager.buildAudioFileName(song, DownloadManager.detectAudioExtension(partFile))
+                )
                 if (targetFile.exists()) targetFile.delete()
                 if (!partFile.renameTo(targetFile)) {
                     throw IOException("下载失败：无法保存临时文件")

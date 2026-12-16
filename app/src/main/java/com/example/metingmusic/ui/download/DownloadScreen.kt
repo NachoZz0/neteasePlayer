@@ -18,30 +18,32 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
-import androidx.compose.material.icons.filled.AddLink
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -55,20 +57,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.metingmusic.data.model.DownloadLibrary
 import com.example.metingmusic.data.model.DownloadState
+import com.example.metingmusic.data.local.LocalLyricStore
 import com.example.metingmusic.data.local.SavedPlaylist
 import com.example.metingmusic.data.model.DownloadedSong
 import com.example.metingmusic.data.model.Song
 import com.example.metingmusic.player.BatchDownloadState
-import com.example.metingmusic.ui.search.SearchViewModel
 import com.example.metingmusic.ui.theme.clickableNoRipple
 import com.example.metingmusic.ui.theme.longPressableNoRipple
 import com.example.metingmusic.ui.theme.glassCard
@@ -79,33 +81,37 @@ import androidx.activity.compose.BackHandler
  *
  * 已下载的歌播放时直接读本地文件，不走网络 —— 所以这个列表也是「离线可听」清单。
  *
- * 顶部提供「从外部导入」：粘贴网易云的单曲 / 歌单分享文本，
- * 解析后自动加入下载队列 —— 这样不在本应用里搜到的歌也能离线听。
+ * 顶部提供「从本地文件导入」：选择本地音频后复制到应用私有目录，
+ * 自动读取标题 / 歌手 / 内嵌封面，并归入下载页的「本地导入」分组。
  */
 @Composable
 fun DownloadScreen(
     library: DownloadLibrary,
     batch: BatchDownloadState,
-    importState: SearchViewModel.ExternalImportState,
     /** 已保存的歌单，用来把老下载记录归回它原本所属的歌单。 */
     savedPlaylists: List<SavedPlaylist>,
     /** 传入「有序的歌曲列表 + 下标」，避免分组后下标和扁平列表错位。 */
     onPlaySong: (List<Song>, Int) -> Unit,
+    /** 把下载或本地导入的一首或多首歌曲加入已有歌单。 */
+    onAddToPlaylist: (List<Song>) -> Unit,
+    /** 给本地导入歌曲选择自定义 LRC 歌词文件。 */
+    onImportLyrics: (Song) -> Unit,
     onDelete: (String) -> Unit,
     onDeleteMany: (List<String>) -> Unit,
     onPlayAll: (List<Song>) -> Unit,
-    onImportInputChange: (String) -> Unit,
-    onImportSubmit: () -> Unit,
-    onImportDismiss: () -> Unit,
+    /** 打开系统文件选择器导入本地音频。 */
+    onPickLocalFiles: () -> Unit,
     onCancelDownload: (String) -> Unit,
     onCancelAll: () -> Unit,
     onClearFinished: () -> Unit,
     contentBottomPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     var pendingDelete by remember { mutableStateOf<DownloadedSong?>(null) }
-    var showImport by remember { mutableStateOf(false) }
+    var showImportPrompt by remember { mutableStateOf(false) }
     var confirmingCancelAll by remember { mutableStateOf(false) }
     var confirmingBulkDelete by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val localLyricStore = remember { LocalLyricStore.get(context) }
 
     // ---- 多选模式：长按任意一行进入，进入后点击行 = 勾选/取消勾选
     var selectionMode by remember { mutableStateOf(false) }
@@ -182,14 +188,30 @@ fun DownloadScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
-                TextButton(onClick = {
+                IconButton(onClick = {
                     selectedIds = if (allSelected) {
                         emptySet()
                     } else {
                         library.songs.map { it.song.id }.toSet()
                     }
                 }) {
-                    Text(if (allSelected) "取消全选" else "全选")
+                    Icon(
+                        Icons.Default.SelectAll,
+                        contentDescription = if (allSelected) "取消全选" else "全选",
+                        tint = if (allSelected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    enabled = validSelected.isNotEmpty(),
+                    onClick = {
+                        val selectedSongs = library.songs
+                            .map { it.song }
+                            .filter { it.id in validSelected }
+                        onAddToPlaylist(selectedSongs)
+                    }
+                ) {
+                    Text("加入歌单")
                 }
                 TextButton(
                     onClick = { confirmingBulkDelete = true },
@@ -248,10 +270,10 @@ fun DownloadScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = { showImport = true }) {
+                IconButton(onClick = { showImportPrompt = true }) {
                     Icon(
-                        Icons.Default.AddLink,
-                        contentDescription = "从外部导入",
+                        Icons.Default.LibraryMusic,
+                        contentDescription = "从本地文件导入",
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -334,7 +356,7 @@ fun DownloadScreen(
                         text = if (cancellable) {
                             "下载完成的歌会陆续出现在这里"
                         } else {
-                            "在搜索结果的「⋮」菜单里选「下载」，\n或用右上角的链接按钮从外部导入"
+                            "在搜索结果的「⋮」菜单里选「下载」，\n或用右上角按钮从本地文件导入"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
@@ -420,6 +442,8 @@ fun DownloadScreen(
                         contentType = { _, _ -> "download" }
                     ) { _, item ->
                         val checked = item.song.id in validSelected
+                        val missingLyrics = item.song.isLocalUpload && !localLyricStore.hasLyrics(item.song.id)
+                        var actionMenuExpanded by remember(item.song.id) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -465,15 +489,37 @@ fun DownloadScreen(
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
-                            AsyncImage(
-                                model = item.song.pic,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
+                            Box(
                                 modifier = Modifier
                                     .size(48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                            )
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (item.song.pic.isNotBlank()) {
+                                    AsyncImage(
+                                        model = item.song.pic,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(
+                                            Icons.Default.MusicNote,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                        Text(
+                                            text = "无封面",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.song.name,
@@ -483,21 +529,80 @@ fun DownloadScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${item.song.artist} · ${item.fileSizeLabel}",
+                                    text = buildString {
+                                        append("${item.song.artist} · ${item.fileSizeLabel}")
+                                        if (missingLyrics) append(" · 无歌词")
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            // 多选模式下右侧留给勾选状态，不再显示单条删除按钮
+                            // 多选模式下右侧留给勾选状态，不再显示单条操作按钮
                             if (!selectionMode) {
-                                IconButton(onClick = { pendingDelete = item }) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = "删除下载",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                Box {
+                                    IconButton(onClick = { actionMenuExpanded = true }) {
+                                        Icon(
+                                            Icons.Default.MoreVert,
+                                            contentDescription = "更多操作",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = actionMenuExpanded,
+                                        onDismissRequest = { actionMenuExpanded = false }
+                                    ) {
+                                        if (item.song.isLocalUpload) {
+                                            DropdownMenuItem(
+                                                text = { Text("导入歌词") },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        Icons.Default.Description,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
+                                                },
+                                                onClick = {
+                                                    actionMenuExpanded = false
+                                                    onImportLyrics(item.song)
+                                                }
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("加入歌单") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.AutoMirrored.Filled.PlaylistAdd,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            },
+                                            onClick = {
+                                                actionMenuExpanded = false
+                                                onAddToPlaylist(listOf(item.song))
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    "删除",
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.Default.Delete,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                actionMenuExpanded = false
+                                                pendingDelete = item
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -507,14 +612,38 @@ fun DownloadScreen(
         }
     }
 
-    if (showImport) {
-        ExternalImportDialog(
-            state = importState,
-            onInputChange = onImportInputChange,
-            onSubmit = onImportSubmit,
-            onDismiss = {
-                showImport = false
-                onImportDismiss()
+
+    if (showImportPrompt) {
+        AlertDialog(
+            onDismissRequest = { showImportPrompt = false },
+            icon = {
+                Icon(
+                    Icons.Default.LibraryMusic,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("导入本地歌曲", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "从系统文件选择器选择本地音频文件。导入后会复制到应用私有目录，" +
+                        "可在下载列表中长按多选，批量加入歌单。\n\n" +
+                        "支持 MP3、FLAC、M4A、OGG、WAV 等常见格式，" +
+                        "并自动读取标题、歌手和内嵌封面。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showImportPrompt = false
+                    onPickLocalFiles()
+                }) {
+                    Text("选择文件", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showImportPrompt = false }) {
+                    Text("取消")
+                }
             }
         )
     }
@@ -736,95 +865,6 @@ private fun ActiveDownloadRow(
             )
         }
     }
-}
-
-/**
- * 从外部导入的对话框。
- *
- * 单曲链接和歌单链接都收：单曲就下这一首，歌单就整张下下来。
- */
-@Composable
-private fun ExternalImportDialog(
-    state: SearchViewModel.ExternalImportState,
-    onInputChange: (String) -> Unit,
-    onSubmit: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val keyboard = LocalSoftwareKeyboardController.current
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                Icons.Default.AddLink,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-        },
-        title = { Text("从外部导入歌曲", fontWeight = FontWeight.Bold) },
-        text = {
-            Column {
-                Text(
-                    text = "粘贴网易云的分享文本：单曲会下载这一首，歌单会把整张下下来。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = state.input,
-                    onValueChange = onInputChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("分享链接 / 文本") },
-                    placeholder = { Text("分享单曲: … https://y.music.163.com/m/song?id=…") },
-                    minLines = 2,
-                    maxLines = 4,
-                    shape = RoundedCornerShape(12.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = {
-                        keyboard?.hide()
-                        onSubmit()
-                    }),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surface,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                    )
-                )
-                state.message?.let { msg ->
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = msg,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (state.isError) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    keyboard?.hide()
-                    onSubmit()
-                },
-                enabled = state.input.isNotBlank() && !state.busy
-            ) {
-                if (state.busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("解析中…")
-                } else {
-                    Text("导入并下载", fontWeight = FontWeight.Bold)
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        }
-    )
 }
 
 private fun formatTotal(bytes: Long): String = when {

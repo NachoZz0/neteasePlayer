@@ -1,6 +1,9 @@
 package com.example.metingmusic.data.local
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.example.metingmusic.data.model.DownloadLibrary
 import com.example.metingmusic.data.model.DownloadState
 import com.example.metingmusic.data.model.DownloadedSong
@@ -12,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,11 +23,13 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
+import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -171,7 +177,7 @@ class DownloadManager(context: Context) {
                         throw java.io.IOException("下载失败：拿到的不是音频文件")
                     }
 
-                    val finalFile = File(downloadDir, buildAudioFileName(song))
+                    val finalFile = File(downloadDir, buildAudioFileName(song, detectAudioExtension(partFile)))
                     if (finalFile.exists()) finalFile.delete()
                     if (!partFile.renameTo(finalFile)) {
                         throw java.io.IOException("下载失败：无法保存文件")
@@ -186,14 +192,7 @@ class DownloadManager(context: Context) {
                         originPlaylistName = originPlaylistName
                     )
                     synchronized(libraryLock) {
-                        val lib = _library.value
-                        val songs = lib.songs.filterNot { it.song.id == id } + record
-                        // 状态与磁盘快照来自同一个锁内版本，不会在并发完成时丢失别的歌曲。
-                        writeLibrary(songs)
-                        _library.value = lib.copy(
-                            songs = songs,
-                            tasks = lib.tasks + (id to DownloadState.Done(record))
-                        )
+                        commitRecord(record)
                     }
                 }
             } catch (e: CancellationException) {
@@ -259,10 +258,79 @@ class DownloadManager(context: Context) {
             val record = lib.downloadedOf(songId)
             if (record != null) {
                 runCatching { File(downloadDir, record.fileName).delete() }
+                if (!record.song.localId.isNullOrBlank()) {
+                    runCatching {
+                        record.song.pic.takeIf { it.startsWith("file:") }
+                            ?.let(Uri::parse)?.path?.let(::File)?.delete()
+                    }
+                    LocalLyricStore.get(appContext).delete(songId)
+                }
             }
             val songs = lib.songs.filterNot { it.song.id == songId }
             writeLibrary(songs)
             _library.value = lib.copy(songs = songs, tasks = lib.tasks - songId)
+        }
+    }
+
+    /**
+     * 把用户选择的音频复制到本地音乐库。
+     *
+     * 文件先落到 .part，校验确实是音频后再提取标题/歌手/内嵌封面并入库；
+     * 导入后 Song.localId 负责稳定寻址，播放时直接读私有音频文件。
+     */
+    suspend fun importLocal(uri: Uri): Result<DownloadedSong> = withContext(Dispatchers.IO) {
+        val localId = "local-${UUID.randomUUID()}"
+        val partFile = File(downloadDir, buildPartFileName("upload-$localId"))
+        try {
+            val source = appContext.contentResolver.openInputStream(uri)
+                ?: error("无法读取所选文件")
+            source.use { input ->
+                partFile.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        ensureActive()
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
+                }
+            }
+            if (partFile.length() <= 0L) error("所选文件为空")
+            if (!looksLikeAudioFile(partFile)) error("所选文件不是可识别的音频格式")
+
+            val sourceName = queryDisplayName(uri)
+            val metadata = extractLocalMetadata(partFile, sourceName, localId)
+            val song = Song(
+                name = metadata.title,
+                artist = metadata.artist,
+                url = "",
+                pic = metadata.coverUri,
+                lrc = "",
+                server = "local",
+                localId = localId
+            )
+            val finalFile = File(downloadDir, buildAudioFileName(song, detectAudioExtension(partFile)))
+            if (finalFile.exists()) finalFile.delete()
+            if (!partFile.renameTo(finalFile)) error("无法保存导入的音频")
+
+            val record = DownloadedSong(
+                song = song,
+                fileName = finalFile.name,
+                bitrate = 0,
+                fileSize = finalFile.length(),
+                downloadedAt = System.currentTimeMillis(),
+                originPlaylistId = LOCAL_UPLOAD_GROUP,
+                originPlaylistName = "本地导入"
+            )
+            synchronized(libraryLock) { commitRecord(record) }
+            Result.success(record)
+        } catch (e: CancellationException) {
+            runCatching { if (partFile.exists()) partFile.delete() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { if (partFile.exists()) partFile.delete() }
+            Result.failure(e)
         }
     }
 
@@ -328,6 +396,72 @@ class DownloadManager(context: Context) {
         }
     }
 
+    /** 调用方需持有 [libraryLock]。 */
+    private fun commitRecord(record: DownloadedSong) {
+        val lib = _library.value
+        val songs = lib.songs.filterNot { it.song.id == record.song.id } + record
+        writeLibrary(songs)
+        _library.value = lib.copy(
+            songs = songs,
+            tasks = lib.tasks + (record.song.id to DownloadState.Done(record))
+        )
+    }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        appContext.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            } else null
+        }
+    }.getOrNull()
+
+    private fun extractLocalMetadata(
+        file: File,
+        sourceName: String?,
+        localId: String
+    ): LocalAudioMetadata {
+        val fallbackTitle = sourceName
+            ?.substringBeforeLast('.', sourceName)
+            ?.trim()
+            .orEmpty()
+            .ifBlank { "本地音乐" }
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+                ?.trim().orEmpty().ifBlank { fallbackTitle }
+            val artist = (
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                )?.trim().orEmpty().ifBlank { "未知歌手" }
+            val coverBytes = retriever.embeddedPicture
+                ?.takeIf { it.isNotEmpty() && it.size <= MAX_COVER_BYTES }
+            LocalAudioMetadata(
+                title = title,
+                artist = artist,
+                coverUri = coverBytes?.let { saveLocalCover(localId, it) }.orEmpty()
+            )
+        } catch (_: Exception) {
+            LocalAudioMetadata(fallbackTitle, "未知歌手", "")
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun saveLocalCover(localId: String, bytes: ByteArray): String? = runCatching {
+        val dir = File(appContext.filesDir, COVER_DIR).apply { mkdirs() }
+        val file = File(dir, "${buildPartFileName(localId).removeSuffix(PART_SUFFIX)}.cover")
+        file.writeBytes(bytes)
+        Uri.fromFile(file).toString()
+    }.getOrNull()
+
     /**
      * 简单判断文件是不是音频。
      *
@@ -357,8 +491,12 @@ class DownloadManager(context: Context) {
         private const val PREFS_NAME = "meting_downloads"
         private const val KEY_LIBRARY = "download_library_json"
         private const val DIR_NAME = "downloads"
+        private const val COVER_DIR = "local_covers"
+        private const val MAX_COVER_BYTES = 8 * 1024 * 1024
+        const val LOCAL_UPLOAD_GROUP = "__local_uploads__"
         private const val PART_SUFFIX = ".part"
         private const val AUDIO_SUFFIX = ".mp3"
+        internal val AUDIO_EXTENSIONS = listOf(".mp3", ".aac", ".flac", ".ogg", ".m4a", ".wav")
         private const val MAX_NAME_PART_LEN = 60
         private const val MAX_ARTIST_PART_LEN = 40
         private val ILLEGAL_FILENAME_CHARS = Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]")
@@ -366,14 +504,14 @@ class DownloadManager(context: Context) {
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
         /**
-         * 生成下载音频文件名：`歌名-歌手-歌曲id.mp3`。
+         * 生成下载音频文件名：`歌名-歌手-歌曲id.扩展名`。
          * 过滤路径分隔符与非法文件名字符，避免歌手名含 `/` 等符号时写文件失败。
          */
-        fun buildAudioFileName(song: Song): String {
+        fun buildAudioFileName(song: Song, suffix: String = AUDIO_SUFFIX): String {
             val safeName = sanitizePart(song.name, "未知歌曲", MAX_NAME_PART_LEN)
             val safeArtist = sanitizePart(song.artist, "未知歌手", MAX_ARTIST_PART_LEN)
             val safeId = sanitizePart(song.id, "0", 40)
-            return "$safeName-$safeArtist-$safeId$AUDIO_SUFFIX"
+            return "$safeName-$safeArtist-$safeId$suffix"
         }
 
         /** 临时文件只使用固定长度哈希，不把第三方接口返回的歌曲 id 直接拼进路径。 */
@@ -393,13 +531,29 @@ class DownloadManager(context: Context) {
             return cleaned.ifEmpty { fallback }
         }
 
-        internal fun looksLikeAudioFile(file: File): Boolean = runCatching {
-            if (file.length() < 4) return false
+        internal fun looksLikeAudioFile(file: File): Boolean =
+            detectAudioContainer(file) != null
+
+        /** 按文件头判断真实容器格式，避免把 FLAC / M4A 等标成 .mp3 误导分享目标。 */
+        internal fun detectAudioExtension(file: File): String = when (detectAudioContainer(file)) {
+            AudioContainer.AAC -> ".aac"
+            AudioContainer.FLAC -> ".flac"
+            AudioContainer.OGG -> ".ogg"
+            AudioContainer.M4A -> ".m4a"
+            AudioContainer.WAV -> ".wav"
+            AudioContainer.MP3, null -> AUDIO_SUFFIX
+        }
+
+        private fun detectAudioContainer(file: File): AudioContainer? = runCatching {
+            if (file.length() < 4) return@runCatching null
             val header = ByteArray(12)
             val read = file.inputStream().use { it.read(header) }
-            if (read < 4) return false
-            val isId3 = header[0] == 0x49.toByte() && header[1] == 0x44.toByte() && header[2] == 0x33.toByte()
-            val isMp3Frame = header[0] == 0xFF.toByte() && (header[1].toInt() and 0xE0) == 0xE0
+            if (read < 4) return@runCatching null
+            val isId3 = header[0] == 0x49.toByte() && header[1] == 0x44.toByte() &&
+                header[2] == 0x33.toByte()
+            val isAdtsAac = header[0] == 0xFF.toByte() && (header[1].toInt() and 0xF6) == 0xF0
+            val isMp3Frame = header[0] == 0xFF.toByte() &&
+                (header[1].toInt() and 0xE0) == 0xE0 && !isAdtsAac
             val isFlac = header[0] == 0x66.toByte() && header[1] == 0x4C.toByte() &&
                 header[2] == 0x61.toByte() && header[3] == 0x43.toByte()
             val isOgg = header[0] == 0x4F.toByte() && header[1] == 0x67.toByte() &&
@@ -411,9 +565,16 @@ class DownloadManager(context: Context) {
                 header[2] == 0x46.toByte() && header[3] == 0x46.toByte() &&
                 header[8] == 0x57.toByte() && header[9] == 0x41.toByte() &&
                 header[10] == 0x56.toByte() && header[11] == 0x45.toByte()
-            val isAac = header[0] == 0xFF.toByte() && (header[1].toInt() and 0xF6) == 0xF0
-            isId3 || isMp3Frame || isFlac || isOgg || isM4a || isWav || isAac
-        }.getOrDefault(false)
+            when {
+                isId3 || isMp3Frame -> AudioContainer.MP3
+                isAdtsAac -> AudioContainer.AAC
+                isFlac -> AudioContainer.FLAC
+                isOgg -> AudioContainer.OGG
+                isM4a -> AudioContainer.M4A
+                isWav -> AudioContainer.WAV
+                else -> null
+            }
+        }.getOrNull()
 
         @Volatile
         private var instance: DownloadManager? = null
@@ -424,3 +585,11 @@ class DownloadManager(context: Context) {
             }
     }
 }
+
+private enum class AudioContainer { MP3, AAC, FLAC, OGG, M4A, WAV }
+
+private data class LocalAudioMetadata(
+    val title: String,
+    val artist: String,
+    val coverUri: String
+)

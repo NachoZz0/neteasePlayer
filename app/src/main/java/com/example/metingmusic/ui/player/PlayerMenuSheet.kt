@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
@@ -57,6 +58,7 @@ private val BITRATES = listOf(
 fun PlayerMenuSheet(
     state: PlayerUiState,
     onCyclePlayMode: () -> Unit,
+    onAddToPlaylist: () -> Unit,
     onSelectBitrate: (Int) -> Unit,
     onDownload: () -> Unit,
     onShareSong: () -> Unit,
@@ -152,6 +154,15 @@ fun PlayerMenuSheet(
                 modifier = Modifier.padding(horizontal = 20.dp)
             )
 
+            // ---- 加入歌单
+            MenuRow(
+                icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                title = "加入歌单",
+                subtitle = "把当前歌曲添加到已有歌单",
+                enabled = song != null,
+                onClick = onAddToPlaylist
+            )
+
             // ---- 下载
             MenuRow(
                 icon = if (state.isCurrentDownloaded) Icons.Default.DownloadDone
@@ -169,7 +180,7 @@ fun PlayerMenuSheet(
                 icon = Icons.Default.Share,
                 title = "分享音频文件",
                 subtitle = if (song != null && state.isCurrentDownloaded) {
-                    "把本地 mp3 文件发送到其他应用"
+                    "把本地音频文件发送到其他应用"
                 } else {
                     "自动下载临时音频并分享，1小时后自动清理"
                 },

@@ -32,12 +32,13 @@ import com.example.metingmusic.data.model.NoticeTextParser
  * 正文来自远端纯文本，其中的 URL 会渲染成可点击的超链接
  * （Compose 1.7 的 `LinkAnnotation`，点击由 `Text` 内部的 UriHandler 直接交给系统浏览器）。
  *
- * 不做「不再提示」：公告通常就是「某音源挂了，请升级」这类必须看到的信息。
+ * 「不再提示」按正文指纹记忆：同一份公告不再打扰，作者更新内容后会重新弹出。
  */
 @Composable
 fun NoticeDialog(
     text: String,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDismissForever: () -> Unit
 ) {
     val linkColor = MaterialTheme.colorScheme.primary
 
@@ -94,6 +95,11 @@ fun NoticeDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
                     )
                 }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismissForever) {
+                Text("不再提示")
             }
         },
         confirmButton = {

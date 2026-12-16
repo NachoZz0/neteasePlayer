@@ -3,6 +3,7 @@ package com.example.metingmusic.data.local
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import com.example.metingmusic.data.model.Song
+import com.example.metingmusic.data.model.filterAvailableLocalSongs
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
@@ -104,7 +105,24 @@ class ImportedPlaylistStore(context: Context) {
     val playlists: StateFlow<List<SavedPlaylist>> = _playlists.asStateFlow()
 
     init {
-        _playlists.value = readFromDisk()
+        val raw = readFromDisk()
+        val downloadManager = DownloadManager.get(context)
+        val cleaned = raw.map { playlist ->
+            val songs = playlist.songs.filterAvailableLocalSongs(downloadManager::isDownloaded)
+            if (songs.size == playlist.songs.size) {
+                playlist
+            } else {
+                val aliveIds = songs.mapTo(HashSet()) { it.id }
+                playlist.copy(
+                    songs = songs,
+                    manualSongIds = playlist.manualSongIds?.filter { it in aliveIds }
+                )
+            }
+        }
+        _playlists.value = cleaned
+        if (cleaned != raw) {
+            prefs.edit().putString(KEY_PLAYLISTS, gson.toJson(cleaned)).apply()
+        }
     }
 
     /**
@@ -231,6 +249,26 @@ class ImportedPlaylistStore(context: Context) {
         return removed
     }
 
+    /** 本地音乐文件删除时，把对应歌曲从所有自建/导入歌单中清理掉。返回受影响的歌单数。 */
+    @Synchronized
+    fun removeSongFromAll(songId: String): Int {
+        var affected = 0
+        mutate { list ->
+            list.map { playlist ->
+                if (playlist.songs.any { it.id == songId }) {
+                    affected++
+                    playlist.copy(
+                        songs = playlist.songs.filterNot { it.id == songId },
+                        manualSongIds = playlist.manualSongIds.orEmpty().filterNot { it == songId }
+                    )
+                } else {
+                    playlist
+                }
+            }
+        }
+        return affected
+    }
+
     fun rename(playlistId: String, name: String) {
         val clean = name.trim()
         if (clean.isEmpty()) return
@@ -253,6 +291,8 @@ class ImportedPlaylistStore(context: Context) {
     fun get(playlistId: String): SavedPlaylist? =
         _playlists.value.firstOrNull { it.playlistId == playlistId }
 
+    /** 串行化读改写，避免两个异步操作同时改列表时把后一次写盘覆盖成旧快照。 */
+    @Synchronized
     private fun mutate(block: (List<SavedPlaylist>) -> List<SavedPlaylist>) {
         _playlists.update(block)
         prefs.edit().putString(KEY_PLAYLISTS, gson.toJson(_playlists.value)).apply()

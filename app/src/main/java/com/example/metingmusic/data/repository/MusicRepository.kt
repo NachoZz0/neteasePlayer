@@ -43,8 +43,8 @@ class MusicRepository(private val api: MetingApi = MetingApi()) {
     /**
      * 按歌曲 id 取单曲信息。
      *
-     * 「从外部导入歌曲」用它 —— 用户粘的是一条单曲分享链接，只有一个 id，
-     * 需要拿歌名/歌手/封面才能进下载库。找不到（已下架）返回 null。
+     * 按歌曲 id 获取歌名 / 歌手 / 封面等元信息，供后续外部能力复用；
+     * 找不到（已下架）返回 null。
      */
     suspend fun songById(
         id: String,

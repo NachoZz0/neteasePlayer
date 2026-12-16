@@ -3,6 +3,7 @@ package com.example.metingmusic.data.local
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import com.google.gson.Gson
+import com.google.gson.JsonParser
 import com.google.gson.annotations.SerializedName
 
 /** 深浅色模式。 */
@@ -69,6 +70,8 @@ data class Appearance(
     @SerializedName("fadeOutMs") val fadeOutMs: Int = 200,
     /** 歌词景深：非当前行按距离渐隐 + 轻微失焦。 */
     @SerializedName("lyricDepth") val lyricDepth: Boolean = true,
+    /** 歌词字号倍率（0.8~1.5）。 */
+    @SerializedName("lyricFontScale") val lyricFontScale: Float = 1f,
     /**
      * 底部栏背景模糊的强度（dp）。
      *
@@ -86,8 +89,26 @@ data class Appearance(
     /**
      * 打开播放器默认显示的页面样式："lyrics"（歌词）或 "cover"（MP3 封面）。
      */
-    @SerializedName("defaultPlayerView") val defaultPlayerView: String = "lyrics"
+    @SerializedName("defaultPlayerView") val defaultPlayerView: String = "lyrics",
+    /** 启动时是否静默检查 GitHub Release；默认开启。 */
+    @SerializedName("autoCheckUpdate") val autoCheckUpdate: Boolean = true
 )
+
+/**
+ * 兼容旧版设置 JSON。
+ *
+ * Gson 不走 Kotlin 构造器：旧 JSON 缺少新增字段时，布尔值会变 false、浮点会变 0。
+ * 先用当前默认值补齐缺失键，再反序列化，升级后新增的默认值才不会被吞掉。
+ */
+internal fun parseAppearanceJson(gson: Gson, json: String): Appearance {
+    val saved = JsonParser.parseString(json).asJsonObject
+    val merged = saved.deepCopy()
+    val defaults = gson.toJsonTree(Appearance()).asJsonObject
+    defaults.entrySet().forEach { (key, value) ->
+        if (!merged.has(key)) merged.add(key, value)
+    }
+    return gson.fromJson(merged, Appearance::class.java)
+}
 
 /**
  * 外观设置的持久化。
@@ -102,7 +123,7 @@ class AppearanceStore(context: Context) {
 
     fun load(): Appearance {
         val json = prefs.getString(KEY_APPEARANCE, null) ?: return Appearance()
-        return runCatching { gson.fromJson(json, Appearance::class.java) }
+        return runCatching { parseAppearanceJson(gson, json) }
             .getOrNull() ?: Appearance()
     }
 

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material3.HorizontalDivider
@@ -73,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.metingmusic.data.local.DisclaimerStore
+import com.example.metingmusic.data.local.NoticeDismissStore
 import com.example.metingmusic.data.local.SavedPlaylist
 import com.example.metingmusic.data.model.DownloadState
 import com.example.metingmusic.data.model.Song
@@ -295,16 +297,18 @@ private fun MusicApp(
     val controller = remember { PlayerHolder.get(context) }
     val searchViewModel: SearchViewModel = viewModel()
     val disclaimerStore = remember { DisclaimerStore.get(context) }
+    val noticeDismissStore = remember { NoticeDismissStore.get(context) }
 
     // 免责声明：同意过就不再弹
     var agreed by remember { mutableStateOf(disclaimerStore.hasAgreed) }
 
-    // 启动公告：每次启动拉一次；拉不到（断网 / 内容为空）就静默不弹
+    // 启动公告：每次启动拉一次；拉不到（断网 / 内容为空）就静默不弹。
+    // 用户选择「不再提示」后只隐藏相同内容，远端公告更新会自动重新弹出。
     val noticeApi = remember { NoticeApi() }
     var noticeText by remember { mutableStateOf<String?>(null) }
     var noticeDismissed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        noticeText = noticeApi.fetch()
+        noticeText = noticeApi.fetch()?.takeUnless(noticeDismissStore::isDismissed)
     }
 
     val state by controller.state.collectAsStateWithLifecycle()
@@ -323,7 +327,6 @@ private fun MusicApp(
     val savedPlaylists by searchViewModel.savedPlaylists.collectAsStateWithLifecycle()
     val downloads by controller.downloads.collectAsStateWithLifecycle()
     val batchDownload by controller.batchDownload.collectAsStateWithLifecycle()
-    val externalImportState by searchViewModel.externalState.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var showPlayer by remember { mutableStateOf(false) }
@@ -354,7 +357,8 @@ private fun MusicApp(
     var sharingPlaylist by remember { mutableStateOf<SavedPlaylist?>(null) }
 
     /** 正在为哪首歌挑选歌单（null = 没在选择）。 */
-    var songToAdd by remember { mutableStateOf<Song?>(null) }
+    var songsToAdd by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var lyricSong by remember { mutableStateOf<Song?>(null) }
 
     // ---- 更新检查
     val updateApi = remember { UpdateApi() }
@@ -426,8 +430,10 @@ private fun MusicApp(
     }
 
     // 启动后自动查一次（只在同意免责声明后），失败不打扰
-    LaunchedEffect(agreed) {
-        if (agreed && updateState == UpdateUiState.Idle) checkUpdate(silent = true)
+    LaunchedEffect(agreed, appearance.autoCheckUpdate) {
+        if (agreed && appearance.autoCheckUpdate && updateState == UpdateUiState.Idle) {
+            checkUpdate(silent = true)
+        }
     }
 
     val clipboard = LocalClipboardManager.current
@@ -442,6 +448,49 @@ private fun MusicApp(
 
     fun toast(text: String, icon: ImageVector? = null) {
         modeToast = ToastMessage(id = ++toastSeq, text = text, icon = icon)
+    }
+
+    // 从系统文件选择器导入本地音频：复制到应用私有目录后归入「本地导入」分组。
+    val pickLocalAudio = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            toast("正在导入本地音乐…")
+            controller.importLocalMusic(uris) { succeeded, failed ->
+                toast(
+                    when {
+                        failed == 0 -> "已导入 $succeeded 首本地音乐"
+                        succeeded == 0 -> "本地音乐导入失败 $failed 首"
+                        else -> "本地音乐导入完成：成功 $succeeded 首，失败 $failed 首"
+                    }
+                )
+            }
+        }
+    }
+
+    // 为本地导入歌曲选择自定义 LRC 文件：读取并校验成功后写入应用私有目录。
+    val pickLyricFile = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = lyricSong
+        lyricSong = null
+        if (uri != null && target != null) {
+            controller.importLocalLyrics(target, uri) { result ->
+                result.onSuccess { count ->
+                    toast("已导入 $count 行歌词")
+                }.onFailure {
+                    toast("导入歌词失败：${it.message ?: "文件格式无效"}")
+                }
+            }
+        }
+    }
+    val importLyricsFor: (Song) -> Unit = { song ->
+        if (!song.isLocalUpload) {
+            toast("仅本地导入歌曲支持自定义歌词")
+        } else {
+            lyricSong = song
+            pickLyricFile.launch(arrayOf("*/*"))
+        }
     }
 
     // 导出歌单 txt：交给系统文件选择器决定存哪，不写死到某个目录
@@ -568,7 +617,7 @@ private fun MusicApp(
                                 toast("开始准备下载「${song.name}」")
                             }
                         },
-                        onAddToPlaylist = { songToAdd = it },
+                        onAddToPlaylist = { songsToAdd = listOf(it) },
                         isDownloaded = { controller.isDownloaded(it) },
                         contentBottomPadding = PaddingValues(bottom = bottomInset)
                     )
@@ -650,33 +699,34 @@ private fun MusicApp(
                     2 -> DownloadScreen(
                         library = downloads,
                         batch = batchDownload,
-                        importState = externalImportState,
                         savedPlaylists = savedPlaylists,
                         onPlaySong = { songs, index ->
                             controller.playAll(songs, index)
                             showPlayer = true
                         },
+                        onAddToPlaylist = { songsToAdd = it },
+                        onImportLyrics = importLyricsFor,
                         onPlayAll = { songs ->
                             controller.playAll(songs, 0)
                             showPlayer = true
                         },
-                        onDelete = { songId -> controller.deleteDownload(songId) },
-                        onDeleteMany = controller::deleteDownloads,
-                        onImportInputChange = searchViewModel::onExternalInputChange,
-                        onImportSubmit = {
-                            searchViewModel.importExternal { songs, label, playlistId ->
-                                controller.downloadAll(
-                                    songs = songs,
-                                    label = label,
-                                    playlistId = playlistId
-                                ) { done, total, succeeded, failed ->
-                                    if (done == total) {
-                                        toast(batchCompletionMessage(label, succeeded, failed))
-                                    }
-                                }
+                        onDelete = { songId ->
+                            val wasLocal = controller.isLocalDownload(songId)
+                            controller.deleteDownload(songId)
+                            if (wasLocal) {
+                                controller.removeSongsFromQueue(setOf(songId))
+                                searchViewModel.removeDeletedLocalSong(songId)
                             }
                         },
-                        onImportDismiss = searchViewModel::clearExternalInput,
+                        onDeleteMany = { songIds ->
+                            val localIds = songIds.filter { controller.isLocalDownload(it) }
+                            controller.deleteDownloads(songIds)
+                            if (localIds.isNotEmpty()) {
+                                controller.removeSongsFromQueue(localIds.toSet())
+                                localIds.forEach(searchViewModel::removeDeletedLocalSong)
+                            }
+                        },
+                        onPickLocalFiles = { pickLocalAudio.launch(arrayOf("audio/*")) },
                         onCancelDownload = controller::cancelDownload,
                         onCancelAll = controller::cancelDownloadAll,
                         onClearFinished = controller::clearFinishedDownloads,
@@ -728,6 +778,12 @@ private fun MusicApp(
                         },
                         onLyricDepthChange = { enabled ->
                             onAppearanceChange(appearance.copy(lyricDepth = enabled))
+                        },
+                        onLyricFontScaleChange = { scale ->
+                            onAppearanceChange(appearance.copy(lyricFontScale = scale))
+                        },
+                        onAutoCheckUpdateChange = { enabled ->
+                            onAppearanceChange(appearance.copy(autoCheckUpdate = enabled))
                         },
                         onAudioQualityChange = { quality ->
                             onAppearanceChange(appearance.copy(audioQuality = quality))
@@ -794,7 +850,10 @@ private fun MusicApp(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .then(
+                            if (appearance.floatingNavBar) Modifier.navigationBarsPadding()
+                            else Modifier
+                        )
                         .padding(
                             horizontal = if (appearance.floatingNavBar) 16.dp else 0.dp,
                             vertical = if (appearance.floatingNavBar) 8.dp else 0.dp
@@ -883,6 +942,9 @@ private fun MusicApp(
                     }
                 },
                 onSleepTimer = { showSleepTimer = true },
+                onImportLyrics = {
+                    state.currentSong?.takeIf { it.isLocalUpload }?.let(importLyricsFor)
+                },
                 progressFlow = controller.progress,
                 onBack = { showPlayer = false },
                 onTogglePlay = controller::togglePlayPause,
@@ -922,7 +984,11 @@ private fun MusicApp(
             noticeText?.let { text ->
                 NoticeDialog(
                     text = text,
-                    onDismiss = { noticeDismissed = true }
+                    onDismiss = { noticeDismissed = true },
+                    onDismissForever = {
+                        noticeDismissStore.dismiss(text)
+                        noticeDismissed = true
+                    }
                 )
             }
         }
@@ -952,16 +1018,16 @@ private fun MusicApp(
         )
     }
 
-    // ---- 加入歌单选择器
-    songToAdd?.let { song ->
+    // ---- 加入歌单选择器（支持单曲和多选批量加入）
+    if (songsToAdd.isNotEmpty()) {
         AddToPlaylistDialog(
-            song = song,
+            songs = songsToAdd,
             playlists = savedPlaylists,
             onPick = { playlist ->
-                toast(searchViewModel.addSongToPlaylist(playlist.playlistId, song))
-                songToAdd = null
+                toast(searchViewModel.addSongsToPlaylist(playlist.playlistId, songsToAdd))
+                songsToAdd = emptyList()
             },
-            onDismiss = { songToAdd = null }
+            onDismiss = { songsToAdd = emptyList() }
         )
     }
 
@@ -972,6 +1038,9 @@ private fun MusicApp(
             currentIndex = state.currentIndex,
             onDismiss = { showQueue = false },
             onPlayIndex = { index -> controller.playQueueItem(index) },
+            onPlayNext = controller::playNextInQueue,
+            onMove = controller::moveQueueItem,
+            onRemove = controller::removeQueueItem,
             actions = { song ->
                 val task = downloads.taskOf(song.id)
                 if (task is DownloadState.Downloading) {
@@ -1016,6 +1085,13 @@ private fun MusicApp(
         PlayerMenuSheet(
             state = state,
             onCyclePlayMode = cyclePlayMode,
+            onAddToPlaylist = {
+                val song = state.currentSong
+                if (song != null) {
+                    showMenu = false
+                    songsToAdd = listOf(song)
+                }
+            },
             onSelectBitrate = { br ->
                 controller.setBitrate(br)
                 onAppearanceChange(
@@ -1181,6 +1257,7 @@ private fun TabBar(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (!floating) Modifier.navigationBarsPadding() else Modifier)
                 .padding(
                     horizontal = if (floating) 6.dp else 4.dp,
                     vertical = if (floating) 6.dp else 10.dp
@@ -1416,15 +1493,29 @@ private fun MiniPlayerBar(
                         .clickable(onClick = onExpand),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AsyncImage(
-                        model = song.pic,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .size(44.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                    )
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (song.pic.isNotBlank()) {
+                            AsyncImage(
+                                model = song.pic,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.MusicNote,
+                                contentDescription = "暂无封面",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(

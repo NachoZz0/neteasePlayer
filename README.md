@@ -15,13 +15,17 @@
 | 歌曲搜索 | 输入关键词实时搜索（400ms 防抖） |
 | **歌单导入** | 输入网易云歌单号或粘贴分享链接，一键拉取整个歌单 |
 | 歌单收藏 | 搜索结果可「添加到歌单」，自建歌单本地持久化 |
+| **本地音乐导入** | 导入前提示保存位置与支持格式；可从系统文件选择器批量导入，导入后支持单曲或批量加入歌单 |
+| **自定义 LRC** | 本地歌曲可导入 `.lrc` 自定义歌词；无封面 / 无歌词时显示提示 |
 | **歌单内搜索** | 顶栏放大镜展开，按歌名 / 歌手过滤，保留原始队列位置 |
 | 封面直放 | 点歌单封面直接开播，随机起播 |
 | 播放控制 | 播放 / 暂停、上一首 / 下一首、进度条拖拽跳转 |
 | **全屏歌词** | 歌词为主视觉，当前行放大高亮、自动滚动、点击歌词行跳转 |
 | 歌词景深 | 非当前行按距离渐隐失焦，手滑时自动关闭，可关 |
+| 歌词字号 | 小 / 标准 / 大 / 特大四档，可在播放设置中下拉选择 |
 | 底部导航 | 搜索 / 歌单 / 下载 / 设置 四页面，悬浮或贴底两种样式 |
-| 播放队列 | 底部弹出式队列面板，自动定位当前播放项 |
+| 播放队列 | 底部弹出式队列面板，支持下一首播放、上移 / 下移、移出队列 |
+| 在线缓存 | 512 MB LRU 播放缓存，常播歌曲二次加载更快 |
 | 音质选择 | 128K / 192K / 320K / FLAC 四档音质 |
 | 音频焦点 | 可开启「与其他应用同时播放音频」，默认独占（跟随系统音频焦点） |
 | 循环模式 | 顺序播放 → 列表循环 → 单曲循环 → 随机 |
@@ -31,6 +35,7 @@
 | 通知栏控制 | Media3 自动生成系统媒体通知与锁屏控制卡片 |
 | **主题切换** | 深浅色切换带圆形揭示动画，可从任意点击位置扩散 |
 | 外观设置 | 背景图、自动取色、底栏模糊强度、悬浮/贴底样式 |
+| 更新与公告 | 可关闭启动自动检查更新；公告支持「不再提示」，内容更新后会重新显示 |
 
 > **音源说明**：QQ 音乐（`server=tencent`）经实测绝大多数歌曲解析失败，已下线，目前仅保留网易云音乐。
 
@@ -63,9 +68,13 @@ MetingMusicPlayer/
 │   ├── data/
 │   │   ├── local/                      # 本地持久化（SharedPreferences + JSON）
 │   │   │   ├── AppearanceStore.kt      #   外观与播放设置
-│   │   │   ├── DownloadManager.kt      #   下载任务与文件管理
+│   │   │   ├── DownloadManager.kt      #   下载、本地导入与文件管理
 │   │   │   ├── ImportedPlaylistStore.kt#   导入歌单
+│   │   │   ├── LocalLyricStore.kt      #   本地歌曲自定义 LRC
+│   │   │   ├── NoticeDismissStore.kt   #   公告「不再提示」指纹
 │   │   │   ├── PlaybackSessionStore.kt #   上次播放的歌曲与进度
+│   │   │   ├── ShareAudioCache.kt      #   分享音频临时缓存
+│   │   │   ├── SongProgressStore.kt    #   单曲续播进度
 │   │   │   ├── SleepTimerStore.kt      #   定时关闭
 │   │   │   └── DisclaimerStore.kt      #   免责声明同意状态
 │   │   ├── model/
@@ -98,7 +107,7 @@ MetingMusicPlayer/
 │       │   ├── PlayerMenuSheet.kt      #   播放页二级菜单
 │       │   └── SleepTimerDialog.kt     #   定时关闭
 │       ├── download/                   # 下载页 + 分组逻辑
-│       ├── settings/                   # 设置页（主题 / 背景 / 播放）+ 更新弹窗
+│       ├── settings/                   # 设置页（主题 / 背景 / 播放 / 关于）+ 更新弹窗
 │       ├── common/                     # Toast、公告、免责声明、播放模式图标
 │       └── theme/
 │           ├── Theme.kt                #   Material 3 主题
@@ -109,7 +118,7 @@ MetingMusicPlayer/
 │           ├── GlassCapability.kt      #   模糊能力检测
 │           ├── BackgroundImage.kt      #   背景图导入与存储
 │           └── Modifiers.kt            #   clickableNoRipple 等共享修饰符
-├── app/src/test/                       # 69 个单元测试
+├── app/src/test/                       # 80 个单元测试
 │   ├── LrcParserTest.kt                #   歌词解析（8）
 │   ├── PlaylistIdParserTest.kt         #   歌单号提取（10）
 │   ├── ShareLinkParserTest.kt          #   分享链接解析（8）

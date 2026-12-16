@@ -38,18 +38,23 @@ import com.example.metingmusic.ui.theme.clickableNoRipple
  */
 @Composable
 fun AddToPlaylistDialog(
-    song: Song,
+    songs: List<Song>,
     playlists: List<SavedPlaylist>,
     onPick: (SavedPlaylist) -> Unit,
     onDismiss: () -> Unit
 ) {
+    if (songs.isEmpty()) return
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("加入歌单", fontWeight = FontWeight.Bold) },
         text = {
             Column {
                 Text(
-                    text = "把「${song.name}」加到：",
+                    text = if (songs.size == 1) {
+                        "把「${songs.first().name}」加到："
+                    } else {
+                        "把选中的 ${songs.size} 首歌加到："
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
