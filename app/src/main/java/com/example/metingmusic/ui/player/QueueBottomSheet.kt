@@ -20,14 +20,11 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.metingmusic.data.model.Song
+import com.example.metingmusic.ui.theme.AdaptiveGlassModalBottomSheet
 import com.example.metingmusic.ui.theme.clickableNoRipple
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.platform.LocalConfiguration
@@ -53,7 +51,6 @@ import androidx.compose.ui.platform.LocalConfiguration
  * 用 ModalBottomSheet 让队列「从底部升起」，同时自动带遮罩，
  * 从交互上杜绝了点击穿透到下层的问题。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueBottomSheet(
     queue: List<Song>,
@@ -68,7 +65,6 @@ fun QueueBottomSheet(
     onRemove: (Int) -> Unit = {},
     actions: @Composable (Song) -> Unit = {}
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val listState = rememberLazyListState()
 
     // 面板内容 = 拖拽条 + 标题 + 列表，这里给列表留出「半屏减去头部」的高度
@@ -82,11 +78,7 @@ fun QueueBottomSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
+    AdaptiveGlassModalBottomSheet(onDismissRequest = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier

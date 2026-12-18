@@ -143,6 +143,7 @@ fun SettingsScreen(
     onLiquidGlassRefractionHeightChange: (Float) -> Unit,
     onLiquidGlassRefractionAmountChange: (Float) -> Unit,
     onNavBarStyleChange: (BottomBarStyle) -> Unit,
+    onAdaptiveGlassMenusChange: (Boolean) -> Unit,
     onLyricDepthChange: (Boolean) -> Unit,
     onAudioQualityChange: (String) -> Unit,
     onKeepProgressChange: (Boolean) -> Unit,
@@ -211,6 +212,7 @@ fun SettingsScreen(
                 onBottomFrostedChange = onBottomFrostedChange,
                 onBlurRadiusChange = onBlurRadiusChange,
                 onNavBarStyleChange = onNavBarStyleChange,
+                onAdaptiveGlassMenusChange = onAdaptiveGlassMenusChange,
                 onOpenLiquidGlassSettings = { page = SettingsPage.LiquidGlass },
                 onBack = { page = SettingsPage.Main },
                 contentBottomPadding = contentBottomPadding
@@ -403,6 +405,7 @@ private fun ThemePage(
     onBottomFrostedChange: (Boolean) -> Unit,
     onBlurRadiusChange: (Float) -> Unit,
     onNavBarStyleChange: (BottomBarStyle) -> Unit,
+    onAdaptiveGlassMenusChange: (Boolean) -> Unit,
     onOpenLiquidGlassSettings: () -> Unit,
     onBack: () -> Unit,
     contentBottomPadding: PaddingValues
@@ -541,6 +544,22 @@ private fun ThemePage(
                 }
 
                 BottomBarStyle.CLASSIC -> Unit
+            }
+            SettingRow(
+                title = "液态玻璃二级菜单",
+                subtitle = when {
+                    !glassSupported ->
+                        "当前设备不支持实时模糊，二级菜单保持原 Material 材质"
+                    appearance.adaptiveGlassMenus ->
+                        "播放队列、更多功能、定时播放、更新通知与公告使用 Adaptive Luminance Glass"
+                    else -> "播放队列、定时播放、更新通知与公告保持原 Material 材质"
+                }
+            ) {
+                Switch(
+                    checked = appearance.adaptiveGlassMenus,
+                    onCheckedChange = onAdaptiveGlassMenusChange,
+                    enabled = glassSupported
+                )
             }
             Spacer(Modifier.height(22.dp))
         }

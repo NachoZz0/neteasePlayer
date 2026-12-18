@@ -458,11 +458,14 @@ private data class LiquidGlassEffectKey(
     val refractionAmountPx: Float,
     val vibrancySaturation: Float,
     val chromaticAberration: Boolean,
-    val cornerRadiusPx: Float
+    val cornerRadiusPx: Float,
+    val brightness: Float,
+    val contrast: Float,
+    val depthEffect: Boolean
 )
 
 /** 只在尺寸 / 效果参数变化时重建 effect，动画帧不会反复编译着色器。 */
-private class LiquidGlassEffectCache {
+internal class LiquidGlassEffectCache {
     private var key: LiquidGlassEffectKey? = null
     private var cached: RenderEffect? = null
 
@@ -473,7 +476,10 @@ private class LiquidGlassEffectCache {
         refractionAmountPx: Float,
         vibrancySaturation: Float,
         chromaticAberration: Boolean,
-        cornerRadiusPx: Float = -1f
+        cornerRadiusPx: Float = -1f,
+        brightness: Float = 0f,
+        contrast: Float = 1f,
+        depthEffect: Boolean = false
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
         if (size.width <= 0f || size.height <= 0f) return null
@@ -488,7 +494,10 @@ private class LiquidGlassEffectCache {
             refractionAmountPx = refractionAmountPx,
             vibrancySaturation = vibrancySaturation,
             chromaticAberration = chromaticAberration,
-            cornerRadiusPx = resolvedCorner
+            cornerRadiusPx = resolvedCorner,
+            brightness = brightness,
+            contrast = contrast,
+            depthEffect = depthEffect
         )
         if (newKey == key) return cached
 
@@ -499,7 +508,10 @@ private class LiquidGlassEffectCache {
             refractionAmountPx = refractionAmountPx,
             vibrancySaturation = vibrancySaturation,
             chromaticAberration = chromaticAberration,
-            cornerRadiusPx = resolvedCorner
+            cornerRadiusPx = resolvedCorner,
+            brightness = brightness,
+            contrast = contrast,
+            depthEffect = depthEffect
         )
         key = newKey
         return cached
@@ -513,15 +525,26 @@ private fun createLiquidGlassEffect(
     refractionAmountPx: Float,
     vibrancySaturation: Float,
     chromaticAberration: Boolean,
-    cornerRadiusPx: Float = -1f
+    cornerRadiusPx: Float = -1f,
+    brightness: Float = 0f,
+    contrast: Float = 1f,
+    depthEffect: Boolean = false
 ): RenderEffect? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
     var effect: RenderEffect? = null
 
-    // AndroidLiquidGlass 的 vibrancy：demo 默认 saturation = 1.5。
-    if (vibrancySaturation != 1f) {
-        val matrix = ColorMatrix().apply { setSaturation(vibrancySaturation) }
-        effect = RenderEffect.createColorFilterEffect(ColorMatrixColorFilter(matrix))
+    // AndroidLiquidGlass 的 vibrancy / adaptive colorControls：
+    // 普通玻璃 saturation = 1.5；自适应玻璃再按亮度调整 brightness 与 contrast。
+    if (vibrancySaturation != 1f || brightness != 0f || contrast != 1f) {
+        effect = RenderEffect.createColorFilterEffect(
+            ColorMatrixColorFilter(
+                colorControlsMatrix(
+                    brightness = brightness,
+                    contrast = contrast,
+                    saturation = vibrancySaturation
+                )
+            )
+        )
     }
 
     if (blurPx > 0f) {
@@ -561,7 +584,7 @@ private fun createLiquidGlassEffect(
             shader.setFloatUniform("refractionHeight", height)
             // 负值对应 demo 的 lens()：边缘向内弯折。
             shader.setFloatUniform("refractionAmount", -amount)
-            shader.setFloatUniform("depthEffect", 0f)
+            shader.setFloatUniform("depthEffect", if (depthEffect) 1f else 0f)
             if (chromaticAberration) {
                 shader.setFloatUniform("chromaticAberration", 1f)
             }
@@ -575,6 +598,31 @@ private fun createLiquidGlassEffect(
     }
 
     return effect
+}
+
+/** 与 AndroidLiquidGlass `colorControls` 相同的 4×5 色彩矩阵。 */
+private fun colorControlsMatrix(
+    brightness: Float,
+    contrast: Float,
+    saturation: Float
+): ColorMatrix {
+    val invSat = 1f - saturation
+    val r = 0.213f * invSat
+    val g = 0.715f * invSat
+    val b = 0.072f * invSat
+    val t = (0.5f - contrast * 0.5f + brightness) * 255f
+    val cr = contrast * r
+    val cg = contrast * g
+    val cb = contrast * b
+    val cs = contrast * saturation
+    return ColorMatrix(
+        floatArrayOf(
+            cr + cs, cg, cb, 0f, t,
+            cr, cg + cs, cb, 0f, t,
+            cr, cg, cb + cs, 0f, t,
+            0f, 0f, 0f, 1f, 0f
+        )
+    )
 }
 
 /**

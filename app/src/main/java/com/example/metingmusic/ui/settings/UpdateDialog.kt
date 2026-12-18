@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.SystemUpdate
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.metingmusic.data.remote.ReleaseInfo
+import com.example.metingmusic.ui.theme.AdaptiveGlassAlertDialog
 
 /** 应用内更新包的下载状态。 */
 sealed interface ApkDownloadState {
@@ -59,7 +59,7 @@ fun UpdateDialog(
     val asset = release.apkAsset
     val downloading = downloadState is ApkDownloadState.Downloading
 
-    AlertDialog(
+    AdaptiveGlassAlertDialog(
         onDismissRequest = { if (!downloading) onDismiss() },
         icon = {
             Icon(

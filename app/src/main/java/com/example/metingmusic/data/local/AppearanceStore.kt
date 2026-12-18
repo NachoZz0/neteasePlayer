@@ -55,6 +55,11 @@ data class Appearance(
      * 绑在一起会逼用户二选一。
      */
     @SerializedName("globalBlur") val globalBlur: Boolean = true,
+    /**
+     * 二级菜单（播放队列、播放页更多功能、定时播放、更新通知、公告）
+     * 是否改用 Adaptive Luminance Glass。
+     */
+    @SerializedName("adaptiveGlassMenus") val adaptiveGlassMenus: Boolean = true,
     /** 背景图模糊度（dp）。0 = 不模糊。 */
     @SerializedName("bgBlurDp") val bgBlurDp: Float = 10f,
     /** 背景图不透明度。1 = 完全不透明。 */
@@ -153,6 +158,11 @@ internal fun parseAppearanceJson(gson: Gson, json: String): Appearance {
     // 全新安装默认开启全局磨砂质感。
     if (!merged.has("globalBlur")) {
         merged.addProperty("globalBlur", false)
+    }
+    // 旧配置没有二级菜单玻璃开关时沿用原 Material 菜单；
+    // 全新安装默认开启 Adaptive Luminance Glass。
+    if (!merged.has("adaptiveGlassMenus")) {
+        merged.addProperty("adaptiveGlassMenus", false)
     }
     val defaults = gson.toJsonTree(Appearance()).asJsonObject
     defaults.entrySet().forEach { (key, value) ->

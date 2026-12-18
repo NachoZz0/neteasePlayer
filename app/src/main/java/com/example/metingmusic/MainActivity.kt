@@ -103,6 +103,7 @@ import com.example.metingmusic.ui.playlist.PlaylistImportScreen
 import com.example.metingmusic.ui.playlist.SharePlaylistDialog
 import com.example.metingmusic.ui.search.SearchScreen
 import com.example.metingmusic.ui.search.SearchViewModel
+import com.example.metingmusic.ui.theme.AdaptiveGlassMenuHost
 import com.example.metingmusic.ui.theme.AppBackground
 import com.example.metingmusic.ui.theme.MetingMusicTheme
 import kotlinx.coroutines.flow.StateFlow
@@ -261,7 +262,11 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
+            val adaptiveGlassSupported = rememberGlassSupported()
             MetingMusicTheme(appearance = appearance) {
+              AdaptiveGlassMenuHost(
+                  enabled = appearance.adaptiveGlassMenus && adaptiveGlassSupported
+              ) {
               Box(modifier = Modifier.fillMaxSize()) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -283,6 +288,7 @@ class MainActivity : ComponentActivity() {
                     ThemeRevealOverlay(reveal = r, onDone = { themeReveal = null })
                 }
             }
+              }
         }
     }
     }
@@ -850,6 +856,9 @@ private fun MusicApp(
                                     floatingNavBar = style != BottomBarStyle.CLASSIC
                                 )
                             )
+                        },
+                        onAdaptiveGlassMenusChange = { enabled ->
+                            onAppearanceChange(appearance.copy(adaptiveGlassMenus = enabled))
                         },
                         onDefaultPlayerViewChange = { view ->
                             onAppearanceChange(appearance.copy(defaultPlayerView = view))

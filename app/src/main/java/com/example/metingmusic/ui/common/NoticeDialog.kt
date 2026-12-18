@@ -9,7 +9,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,6 +24,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import com.example.metingmusic.data.model.NoticeTextParser
+import com.example.metingmusic.ui.theme.AdaptiveGlassAlertDialog
 
 /**
  * 启动公告弹窗。
@@ -65,7 +65,7 @@ fun NoticeDialog(
         }
     }
 
-    AlertDialog(
+    AdaptiveGlassAlertDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(

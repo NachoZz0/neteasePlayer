@@ -67,6 +67,14 @@ class AppearanceMigrationTest {
     }
 
     @Test
+    fun `二级菜单自适应玻璃开关可持久化`() {
+        val disabled = parseAppearanceJson(Gson(), """{"adaptiveGlassMenus":false}""")
+        assertFalse(disabled.adaptiveGlassMenus)
+        val enabled = parseAppearanceJson(Gson(), """{"adaptiveGlassMenus":true}""")
+        assertTrue(enabled.adaptiveGlassMenus)
+    }
+
+    @Test
     fun `液态玻璃参数独立于旧悬浮底栏模糊`() {
         val loaded = parseAppearanceJson(
             Gson(),
@@ -85,6 +93,7 @@ class AppearanceMigrationTest {
         assertEquals(BottomBarStyle.LIQUID_GLASS, fresh.navBarStyle)
         assertTrue(fresh.bottomFrosted)
         assertTrue(fresh.globalBlur)
+        assertTrue(fresh.adaptiveGlassMenus)
         assertEquals(10f, fresh.bgBlurDp, 0.0001f)
         assertEquals(2f, fresh.liquidGlassBlurDp, 0.0001f)
         assertEquals(35f, fresh.liquidGlassRefractionHeightDp, 0.0001f)

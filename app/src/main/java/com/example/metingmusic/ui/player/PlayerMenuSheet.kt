@@ -21,13 +21,10 @@ import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +35,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.metingmusic.ui.common.icon
 import com.example.metingmusic.player.PlayerUiState
+import com.example.metingmusic.ui.theme.AdaptiveGlassModalBottomSheet
 import com.example.metingmusic.ui.theme.clickableNoRipple
 
 private val BITRATES = listOf(
@@ -53,7 +51,6 @@ private val BITRATES = listOf(
  * 播放页本身只留下最常用的几个按钮，其余功能（音质、下载、定时、队列）都收进这里，
  * 用底部弹层呈现 —— 既满足「全部功能都能找到」，又不会让主界面变成一排图标墙。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerMenuSheet(
     state: PlayerUiState,
@@ -67,14 +64,9 @@ fun PlayerMenuSheet(
     onOpenQueue: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val song = state.currentSong
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
-    ) {
+    AdaptiveGlassModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
