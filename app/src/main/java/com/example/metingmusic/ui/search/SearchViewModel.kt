@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.metingmusic.data.local.ImportedPlaylistStore
+import com.example.metingmusic.data.local.PlaylistDuplicatePair
 import com.example.metingmusic.data.local.SavedPlaylist
 import com.example.metingmusic.data.model.ShareLinkParser
 import com.example.metingmusic.data.model.ShareTarget
@@ -316,24 +317,42 @@ class SearchViewModel(app: Application) : AndroidViewModel(app) {
         return if (id == null) "歌单名不能为空" else "已创建「${name.trim()}」"
     }
 
+    /** 查找本次歌曲与目标歌单的重复项，供确认界面提示。 */
+    fun findPlaylistDuplicates(
+        playlistId: String,
+        songs: List<Song>
+    ): List<PlaylistDuplicatePair> = importedStore.findDuplicates(playlistId, songs)
+
     /**
-     * 把一首或多首歌加进歌单，已有歌曲按 id 自动去重。
+     * 把一首或多首歌加进歌单。
+     *
+     * [replaceDuplicates] 为 true 时替换歌单中已有重复歌曲，否则跳过重复项。
      *
      * @return 给用户看的提示文案。
      */
-    fun addSongsToPlaylist(playlistId: String, songs: List<Song>): String {
+    fun addSongsToPlaylist(
+        playlistId: String,
+        songs: List<Song>,
+        replaceDuplicates: Boolean = false
+    ): String {
         if (songs.isEmpty()) return "没有可加入的歌曲"
-        val added = importedStore.addSongs(playlistId, songs)
+        val result = importedStore.addSongs(playlistId, songs, replaceDuplicates)
         val name = importedStore.get(playlistId)?.name ?: "歌单"
         return when {
-            added == 0 -> if (songs.size == 1) {
+            result.added == 0 && result.replaced == 0 && result.skipped > 0 -> if (songs.size == 1) {
                 "「$name」里已经有这首歌了"
             } else {
                 "「$name」里已经有这些歌了"
             }
-            songs.size == 1 -> "已把「${songs.first().name}」加入「$name」"
-            added < songs.size -> "已把 $added 首歌加入「$name」，${songs.size - added} 首已存在"
-            else -> "已把 $added 首歌加入「$name」"
+            result.added == 0 && result.replaced == 0 -> "没有可加入的歌曲"
+            result.replaced > 0 && result.added > 0 ->
+                "已向「$name」加入 ${result.added} 首，替换 ${result.replaced} 首重复歌曲"
+            result.replaced > 0 -> "已替换「$name」中的 ${result.replaced} 首重复歌曲"
+            songs.size == 1 && result.added == 1 ->
+                "已把「${songs.first().name}」加入「$name」"
+            result.skipped > 0 ->
+                "已把 ${result.added} 首歌加入「$name」，跳过 ${result.skipped} 首重复歌曲"
+            else -> "已把 ${result.added} 首歌加入「$name」"
         }
     }
 

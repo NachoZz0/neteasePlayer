@@ -75,6 +75,23 @@ class RefreshMergeTest {
     }
 
     @Test
+    fun `刷新时过滤已被本地版本替换的远端歌曲`() {
+        val localReplacement = Song(
+            name = "歌1",
+            artist = "歌手",
+            localId = "local-99"
+        )
+        val merged = mergeRefreshedSongs(
+            remote = listOf(song("1"), song("2")),
+            previousSongs = listOf(song("1"), localReplacement, song("2")),
+            manualIds = setOf("local-99"),
+            replacedIds = setOf("1")
+        )
+
+        assertEquals(listOf("2", "local-99"), merged.map { it.id })
+    }
+
+    @Test
     fun `远端为空时也不丢手动歌`() {
         val merged = mergeRefreshedSongs(
             remote = emptyList(),

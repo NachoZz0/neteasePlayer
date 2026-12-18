@@ -135,7 +135,7 @@ fun UpdateDialog(
 
                     ApkDownloadState.NeedPermission -> {
                         Text(
-                            text = "已打开「安装未知应用」设置，允许本应用后回来点「立即安装」即可，不用重新下载。",
+                            text = "打开「安装未知应用」设置，允许本应用后回来点「立即安装」",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )

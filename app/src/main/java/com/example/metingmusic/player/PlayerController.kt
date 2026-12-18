@@ -680,6 +680,27 @@ class PlayerController(private val context: Context) {
 
     // ------------------------------------------------------------ 对外操作方法
 
+    /**
+     * 播放列表里点击某首歌。
+     *
+     * 如果当前队列已经是同一批歌曲（例如刚点过「播放全部」，随机模式下队列只是被重排），
+     * 直接按当前队列里的位置跳转播放，不再重建队列，避免把点击的歌挪到第一位。
+     */
+    fun playFromList(songs: List<Song>, index: Int) {
+        val song = songs.getOrNull(index) ?: return
+        val current = _state.value.queue
+        val sameTrackSet = current.size == songs.size &&
+            current.mapTo(HashSet()) { it.id } == songs.mapTo(HashSet()) { it.id }
+        if (sameTrackSet) {
+            val existingIndex = current.indexOfFirst { it.id == song.id }
+            if (existingIndex >= 0) {
+                playAt(existingIndex)
+                return
+            }
+        }
+        playAll(songs, index)
+    }
+
     /** 用一批歌曲替换整个播放队列，并从 [startIndex] 开始播放。 */
     fun playAll(songs: List<Song>, startIndex: Int = 0) {
         if (songs.isEmpty()) return
@@ -696,7 +717,7 @@ class PlayerController(private val context: Context) {
         val start = startIndex.coerceIn(0, songs.lastIndex)
         pendingRestorePosition = 0L
 
-        // 随机模式下「播放全部」= 打乱歌单后从头顺序播；点某首歌则那首排第一
+        // 随机模式下新建队列时，以指定歌曲开头并打乱其余歌曲
         val ordered: List<Song>
         val index: Int
         if (_state.value.playMode == PlayMode.SHUFFLE) {
@@ -730,28 +751,6 @@ class PlayerController(private val context: Context) {
         cancelPendingFade(restoreVolume = false)
         val startPosition = resumePositionFor(song)
 
-        // 随机模式下点列表里的某首：把它挪到最前，后面的顺序保持不变
-        if (_state.value.playMode == PlayMode.SHUFFLE && index != 0) {
-            val s = _state.value
-            val reordered = listOf(song) + s.queue.filterIndexed { i, _ -> i != index }
-            originalQueue?.let { orig ->
-                // 原始顺序里也把它提到最前，退出随机时不会跳回去
-                val origIndex = orig.indexOfFirst { it.id == song.id }
-                if (origIndex > 0) {
-                    originalQueue = listOf(song) + orig.filterIndexed { i, _ -> i != origIndex }
-                }
-            }
-            _state.update { it.copy(queue = reordered, currentIndex = 0, error = null, isPlaying = true) }
-            _progress.update { it.copy(positionMs = startPosition, durationMs = 0L) }
-            c.setMediaItems(buildMediaItems(reordered), 0, startPosition)
-            c.prepare()
-            c.volume = 0f
-            c.play()
-            fadeTo(1f, fadeInMs)
-            loadLyrics(song)
-            sessionDirty = true
-            return
-        }
 
         _state.update { it.copy(currentIndex = index, error = null, isPlaying = true) }
         _progress.update { it.copy(positionMs = startPosition, durationMs = 0L) }

@@ -1,6 +1,7 @@
 package com.example.metingmusic.ui.download
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
@@ -56,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -403,6 +406,7 @@ fun DownloadScreen(
                     val collapsed = group.key in collapsedGroups
                     item(key = "group-${group.key}", contentType = "group") {
                         DownloadGroupHeader(
+                            modifier = Modifier.animateItem(),
                             group = group,
                             collapsed = collapsed,
                             selectedCount = group.songs.count { it.song.id in validSelected },
@@ -446,12 +450,14 @@ fun DownloadScreen(
                         var actionMenuExpanded by remember(item.song.id) { mutableStateOf(false) }
                         Row(
                             modifier = Modifier
+                                .animateItem()
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                                 .glassCard()
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (checked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                                    else androidx.compose.ui.graphics.Color.Transparent
+                                    else Color.Transparent
                                 )
                                 .longPressableNoRipple(
                                     onClick = {
@@ -725,6 +731,7 @@ fun DownloadScreen(
  */
 @Composable
 private fun DownloadGroupHeader(
+    modifier: Modifier = Modifier,
     group: DownloadGroup,
     collapsed: Boolean,
     selectedCount: Int,
@@ -736,25 +743,38 @@ private fun DownloadGroupHeader(
     // 收起时箭头转 90°（指向右），展开时朝下
     val chevronRotation by animateFloatAsState(
         targetValue = if (collapsed) -90f else 0f,
+        animationSpec = tween(220),
         label = "chevron"
     )
+    val iconTint = if (group.isSingle) MaterialTheme.colorScheme.onSurfaceVariant
+    else MaterialTheme.colorScheme.primary
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .padding(start = 8.dp, end = 8.dp, top = 12.dp, bottom = 4.dp)
+            .glassCard(corner = 16.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickableNoRipple(onClick = onToggleCollapse)
-            .padding(start = 20.dp, end = 4.dp, top = 14.dp, bottom = 2.dp),
+            .padding(start = 10.dp, end = 4.dp, top = 9.dp, bottom = 9.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = if (group.isSingle) Icons.Default.MusicNote
-            else Icons.AutoMirrored.Filled.PlaylistPlay,
-            contentDescription = null,
-            tint = if (group.isSingle) MaterialTheme.colorScheme.onSurfaceVariant
-            else MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .background(iconTint.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = if (group.isSingle) Icons.Default.MusicNote
+                else Icons.AutoMirrored.Filled.PlaylistPlay,
+                contentDescription = null,
+                tint = iconTint,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Spacer(Modifier.width(10.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = group.name,
@@ -799,10 +819,6 @@ private fun DownloadGroupHeader(
         )
         Spacer(Modifier.width(4.dp))
     }
-    HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-        modifier = Modifier.padding(horizontal = 16.dp)
-    )
 }
 
 /**

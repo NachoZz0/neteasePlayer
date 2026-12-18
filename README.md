@@ -23,7 +23,7 @@
 | **全屏歌词** | 歌词为主视觉，当前行放大高亮、自动滚动、点击歌词行跳转 |
 | 歌词景深 | 非当前行按距离渐隐失焦，手滑时自动关闭，可关 |
 | 歌词字号 | 小 / 标准 / 大 / 特大四档，可在播放设置中下拉选择 |
-| 底部导航 | 搜索 / 歌单 / 下载 / 设置 四页面，悬浮或贴底两种样式 |
+| **Liquid Glass 底栏** | 按 AndroidLiquidGlass Catalog 的 Bottom Tabs 实现：外层与选中态双层 backdrop、实时模糊、AGSL 边缘折射与高光；选中胶囊内置轻微模糊并可按住跨标签拖动，带 spring 落位、速度形变、按压色散/内阴影反馈；液态玻璃模式下的迷你播放器复用「悬浮胶囊」布局并套用液态玻璃材质；可选完全不透明的经典底栏 / 悬浮胶囊 / 液态玻璃三种样式 |
 | 播放队列 | 底部弹出式队列面板，支持下一首播放、上移 / 下移、移出队列 |
 | 在线缓存 | 512 MB LRU 播放缓存，常播歌曲二次加载更快 |
 | 音质选择 | 128K / 192K / 320K / FLAC 四档音质 |
@@ -34,7 +34,7 @@
 | 后台播放 | 前台服务 + MediaSession，切后台 / 锁屏继续播放 |
 | 通知栏控制 | Media3 自动生成系统媒体通知与锁屏控制卡片 |
 | **主题切换** | 深浅色切换带圆形揭示动画，可从任意点击位置扩散 |
-| 外观设置 | 背景图、自动取色、底栏模糊强度、悬浮/贴底样式 |
+| 外观设置 | 背景图、自动取色、底栏样式；新安装默认开启全局磨砂质感与 10dp 背景模糊；悬浮底栏保留独立模糊强度，液态玻璃默认 2dp 模糊半径 / 35dp 折射范围 / 30dp 折射强度；兼容深浅色、自定义主题色与背景图 |
 | 更新与公告 | 可关闭启动自动检查更新；公告支持「不再提示」，内容更新后会重新显示 |
 
 > **音源说明**：QQ 音乐（`server=tencent`）经实测绝大多数歌曲解析失败，已下线，目前仅保留网易云音乐。
@@ -118,7 +118,7 @@ MetingMusicPlayer/
 │           ├── GlassCapability.kt      #   模糊能力检测
 │           ├── BackgroundImage.kt      #   背景图导入与存储
 │           └── Modifiers.kt            #   clickableNoRipple 等共享修饰符
-├── app/src/test/                       # 80 个单元测试
+├── app/src/test/                       # 90 个单元测试
 │   ├── LrcParserTest.kt                #   歌词解析（8）
 │   ├── PlaylistIdParserTest.kt         #   歌单号提取（10）
 │   ├── ShareLinkParserTest.kt          #   分享链接解析（8）
@@ -228,7 +228,7 @@ cd MetingMusicPlayer
 # 开发调试包
 ./gradlew assembleDebug
 
-# 运行单元测试（69 个）
+# 运行单元测试（90 个）
 ./gradlew testDebugUnitTest
 
 # 正式发布包（已配好签名，见 RELEASE.md）
@@ -310,6 +310,12 @@ Meting API 解析的是第三方音乐平台的资源，音频版权归各音乐
 请勿将本项目用于商业用途或大规模分发获取的内容。使用者需自行承担合规责任。
 
 ---
+
+## 致谢
+
+Liquid Glass 的 AGSL 边缘折射着色器、GraphicsLayer backdrop 合成思路与液态胶囊交互参考了
+[Kyant0 / AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)（Apache-2.0），
+并按本项目的 Compose 1.7 / Kotlin 2.0 版本进行了轻量化适配。
 
 ## 技术栈
 

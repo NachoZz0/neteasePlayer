@@ -49,6 +49,12 @@ data class SavedPlaylist(
      * 不记下来就会被冲掉。同样必须是可空类型（Gson 老数据是 null）。
      */
     @SerializedName("manualSongIds") val manualSongIds: List<String>? = null,
+    /**
+     * 被本地导入歌曲替换掉的远端歌曲 id -> 当前替换歌曲 id。
+     * 刷新远端歌单时据此过滤原在线版本，避免替换后又重复出现。
+     * 同样可空，兼容旧记录。
+     */
+    @SerializedName("replacedSongIds") val replacedSongIds: Map<String, String>? = null,
     @SerializedName("userId") val userId: String? = null,
     @SerializedName("creatorId") val creatorId: String? = null,
     @SerializedName("creatorName") val creatorName: String? = null
@@ -81,12 +87,20 @@ data class SavedPlaylist(
 internal fun mergeRefreshedSongs(
     remote: List<Song>,
     previousSongs: List<Song>,
-    manualIds: Set<String>
+    manualIds: Set<String>,
+    replacedIds: Set<String> = emptySet()
 ): List<Song> {
-    if (manualIds.isEmpty()) return remote
-    val remoteIds = remote.mapTo(HashSet()) { it.id }
-    val extras = previousSongs.filter { it.id in manualIds && it.id !in remoteIds }
-    return if (extras.isEmpty()) remote else remote + extras
+    val filteredRemote = if (replacedIds.isEmpty()) {
+        remote
+    } else {
+        remote.filterNot { it.id in replacedIds }
+    }
+    if (manualIds.isEmpty()) return filteredRemote
+    val remoteIds = filteredRemote.mapTo(HashSet()) { it.id }
+    val extras = previousSongs.filter {
+        it.id in manualIds && it.id !in remoteIds && it.id !in replacedIds
+    }
+    return if (extras.isEmpty()) filteredRemote else filteredRemote + extras
 }
 
 /**
@@ -115,7 +129,9 @@ class ImportedPlaylistStore(context: Context) {
                 val aliveIds = songs.mapTo(HashSet()) { it.id }
                 playlist.copy(
                     songs = songs,
-                    manualSongIds = playlist.manualSongIds?.filter { it in aliveIds }
+                    manualSongIds = playlist.manualSongIds?.filter { it in aliveIds },
+                    replacedSongIds = playlist.replacedSongIds
+                        ?.filterValues { replacementId -> replacementId in aliveIds }
                 )
             }
         }
@@ -142,11 +158,13 @@ class ImportedPlaylistStore(context: Context) {
     ) {
         val previous = get(playlistId)
         val manualIds = previous?.manualSongIds.orEmpty().toSet()
-        // 刷新时把手动加的歌补回去，否则「刷新」等于「清空我加的歌」
+        val replacedIds = previous?.replacedSongIds.orEmpty().keys
+        // 刷新时把手动加的歌补回去，并用本地版本屏蔽已被替换的远端条目
         val mergedSongs = mergeRefreshedSongs(
             remote = songs,
             previousSongs = previous?.songs.orEmpty(),
-            manualIds = manualIds
+            manualIds = manualIds,
+            replacedIds = replacedIds
         )
         val record = SavedPlaylist(
             playlistId = playlistId,
@@ -155,6 +173,7 @@ class ImportedPlaylistStore(context: Context) {
             cover = cover.ifBlank { mergedSongs.firstOrNull()?.pic.orEmpty() },
             isLocal = previous?.isLocal,
             manualSongIds = previous?.manualSongIds,
+            replacedSongIds = previous?.replacedSongIds,
             userId = userId ?: previous?.userId,
             creatorId = creatorId ?: previous?.creatorId,
             creatorName = creatorName ?: previous?.creatorName
@@ -187,38 +206,56 @@ class ImportedPlaylistStore(context: Context) {
         return id
     }
 
-    /**
-     * 把歌曲追加到歌单末尾。
-     *
-     * 已在歌单里的歌会被跳过（按歌曲 id 判重），避免重复点「加入歌单」后出现多条一样的。
-     *
-     * @return 实际新增的条数。
-     */
-    fun addSongs(playlistId: String, newSongs: List<Song>): Int {
-        val existing = get(playlistId) ?: return 0
-        val known = existing.songs.map { it.id }.toMutableSet()
-        val toAdd = newSongs.filter { known.add(it.id) }
-        if (toAdd.isEmpty()) return 0
+    /** 找出本次歌曲中已在目标歌单里的重复项，用于添加前的确认界面。 */
+    fun findDuplicates(playlistId: String, newSongs: List<Song>): List<PlaylistDuplicatePair> =
+        findPlaylistDuplicatePairs(get(playlistId)?.songs.orEmpty(), newSongs)
 
-        val merged = existing.songs + toAdd
+    /**
+     * 把歌曲加入歌单。
+     *
+     * - 重复项默认跳过；[replaceDuplicates] 为 true 时用本次歌曲替换歌单内已有项。
+     * - 本地导入歌曲会按歌名 + 歌手额外判重，便于替换同名的在线歌曲。
+     * - 返回实际新增、替换和跳过的数量，以及最新的手动添加 id 列表。
+     */
+    fun addSongs(
+        playlistId: String,
+        newSongs: List<Song>,
+        replaceDuplicates: Boolean = false
+    ): PlaylistAddResult {
+        if (newSongs.isEmpty()) {
+            return PlaylistAddResult(emptyList(), emptyList(), 0, 0, 0)
+        }
+        var outcome: PlaylistAddResult? = null
         mutate { list ->
-            list.map {
-                if (it.playlistId == playlistId) {
-                    it.copy(
-                        songs = merged,
-                        // 记住哪些是手动加的，刷新时才不会被远端列表冲掉
-                        manualSongIds = (it.manualSongIds.orEmpty() + toAdd.map { s -> s.id })
-                            .distinct(),
-                        // 原本没封面时，用第一首歌补上
-                        cover = it.cover?.takeIf { c -> c.isNotBlank() }
-                            ?: merged.firstOrNull()?.pic.orEmpty()
-                    )
+            list.map { playlist ->
+                if (playlist.playlistId != playlistId) {
+                    playlist
                 } else {
-                    it
+                    val merged = mergePlaylistAdditions(
+                        existingSongs = playlist.songs,
+                        manualSongIds = playlist.manualSongIds,
+                        incomingSongs = newSongs,
+                        replaceDuplicates = replaceDuplicates,
+                        replacedSongIds = playlist.replacedSongIds
+                    )
+                    outcome = merged
+                    if (merged.added == 0 && merged.replaced == 0) {
+                        playlist
+                    } else {
+                        playlist.copy(
+                            songs = merged.songs,
+                            // 记住哪些是手动加的，刷新时才不会被远端列表冲掉
+                            manualSongIds = merged.manualSongIds,
+                            replacedSongIds = merged.replacedSongIds,
+                            // 原本没封面时，用第一首歌补上
+                            cover = playlist.cover?.takeIf { it.isNotBlank() }
+                                ?: merged.songs.firstOrNull()?.pic.orEmpty()
+                        )
+                    }
                 }
             }
         }
-        return toAdd.size
+        return outcome ?: PlaylistAddResult(emptyList(), emptyList(), 0, 0, 0)
     }
 
     /** 从歌单里移除一首歌。 */
@@ -239,7 +276,10 @@ class ImportedPlaylistStore(context: Context) {
                     it.copy(
                         songs = it.songs.filterNot { song -> song.id in ids },
                         manualSongIds = it.manualSongIds.orEmpty()
-                            .filterNot { id -> id in ids }
+                            .filterNot { id -> id in ids },
+                        replacedSongIds = it.replacedSongIds
+                            ?.filterKeys { key -> key !in ids }
+                            ?.filterValues { value -> value !in ids }
                     )
                 } else {
                     it
@@ -259,7 +299,10 @@ class ImportedPlaylistStore(context: Context) {
                     affected++
                     playlist.copy(
                         songs = playlist.songs.filterNot { it.id == songId },
-                        manualSongIds = playlist.manualSongIds.orEmpty().filterNot { it == songId }
+                        manualSongIds = playlist.manualSongIds.orEmpty().filterNot { it == songId },
+                        replacedSongIds = playlist.replacedSongIds
+                            ?.filterKeys { key -> key != songId }
+                            ?.filterValues { value -> value != songId }
                     )
                 } else {
                     playlist

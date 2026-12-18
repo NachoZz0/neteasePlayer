@@ -17,11 +17,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -61,8 +63,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -75,6 +81,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.metingmusic.data.local.DisclaimerStore
 import com.example.metingmusic.data.local.NoticeDismissStore
+import com.example.metingmusic.data.local.PlaylistDuplicatePair
 import com.example.metingmusic.data.local.SavedPlaylist
 import com.example.metingmusic.data.model.DownloadState
 import com.example.metingmusic.data.model.Song
@@ -100,7 +107,10 @@ import com.example.metingmusic.ui.theme.AppBackground
 import com.example.metingmusic.ui.theme.MetingMusicTheme
 import kotlinx.coroutines.flow.StateFlow
 import com.example.metingmusic.ui.playlist.AddToPlaylistDialog
+import com.example.metingmusic.ui.playlist.DuplicateSongsToPlaylistDialog
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -111,7 +121,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import com.example.metingmusic.data.local.Appearance
+import com.example.metingmusic.data.local.BottomBarStyle
 import com.example.metingmusic.data.local.AppearanceStore
 import com.example.metingmusic.ui.settings.SettingsScreen
 import com.example.metingmusic.ui.theme.BackgroundImage
@@ -129,6 +141,7 @@ import com.example.metingmusic.data.remote.UpdateApi
 import com.example.metingmusic.data.remote.findUpdate
 import com.example.metingmusic.ui.settings.UpdateDialog
 import com.example.metingmusic.ui.settings.UpdateUiState
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import android.content.Intent
 import android.net.Uri
@@ -144,6 +157,8 @@ import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import com.example.metingmusic.ui.theme.FrostedContentBackdrop
+import com.example.metingmusic.ui.theme.LiquidGlassCapsuleShape
+import com.example.metingmusic.ui.theme.LiquidGlassPanel
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.luminance
@@ -151,6 +166,7 @@ import com.example.metingmusic.ui.theme.rememberGlassSupported
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.foundation.border
 import androidx.core.content.FileProvider
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import com.example.metingmusic.ui.theme.ThemeReveal
 import com.example.metingmusic.ui.theme.ThemeRevealOverlay
@@ -159,6 +175,24 @@ import com.example.metingmusic.ui.theme.captureWindow
 import com.example.metingmusic.data.local.ThemeMode
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+
+import androidx.compose.animation.core.EaseOut
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.util.fastCoerceIn
+import androidx.compose.ui.util.lerp
+import com.example.metingmusic.ui.theme.LiquidDragAnimation
+import com.example.metingmusic.ui.theme.LiquidGlassSelectionBackdrop
+import com.example.metingmusic.ui.theme.LiquidGlassSelectionMaterial
+import com.example.metingmusic.ui.theme.LiquidInteractiveHighlight
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlin.math.abs
+import kotlin.math.sign
 
 class MainActivity : ComponentActivity() {
 
@@ -267,6 +301,13 @@ class MainActivity : ComponentActivity() {
 
 }
 
+private data class PendingPlaylistAdd(
+    val playlistId: String,
+    val playlistName: String,
+    val songs: List<Song>,
+    val duplicates: List<PlaylistDuplicatePair>
+)
+
 private fun batchCompletionMessage(label: String, succeeded: Int, failed: Int): String {
     val target = label.ifBlank { "下载任务" }
     return when {
@@ -294,6 +335,7 @@ private fun MusicApp(
     onThemeSwitch: (ThemeMode, Offset) -> Unit
 ) {
     val context = LocalContext.current
+    val glassSupported = rememberGlassSupported()
     val controller = remember { PlayerHolder.get(context) }
     val searchViewModel: SearchViewModel = viewModel()
     val disclaimerStore = remember { DisclaimerStore.get(context) }
@@ -358,6 +400,7 @@ private fun MusicApp(
 
     /** 正在为哪首歌挑选歌单（null = 没在选择）。 */
     var songsToAdd by remember { mutableStateOf<List<Song>>(emptyList()) }
+    var pendingPlaylistAdd by remember { mutableStateOf<PendingPlaylistAdd?>(null) }
     var lyricSong by remember { mutableStateOf<Song?>(null) }
 
     // ---- 更新检查
@@ -518,10 +561,17 @@ private fun MusicApp(
         toast(mode.label, mode.icon)
     }
 
-    // 底部要额外让出的高度：迷你播放条 88 + 导航栏 80
+    // 底部栏不是布局的一部分，列表底部要自己留白。
+    // 不再写死 dp：实测整个悬浮区（含 navigationBarsPadding 和迷你播放器开关）后
+    // 动态留出高度，既不会挡住最后一首，也不会在无播放歌曲时多空一大块。
     val hasMiniBar = state.currentSong != null
-    // 悬浮条不占布局高度，所以列表底部要自己留出空间，否则最后几首会被挡住
-    val bottomInset = if (hasMiniBar) 212.dp else 132.dp
+    var bottomOverlayHeightPx by remember { mutableIntStateOf(0) }
+    val measuredBottomInset = with(LocalDensity.current) { bottomOverlayHeightPx.toDp() }
+    val bottomInset = if (bottomOverlayHeightPx > 0) {
+        measuredBottomInset + 14.dp
+    } else {
+        if (hasMiniBar) 220.dp else 140.dp
+    }
 
     BackHandler(
         enabled = showPlayer || showQueue || showMenu || importState.hasResult
@@ -547,19 +597,32 @@ private fun MusicApp(
         // 比 LaunchedEffect 可靠 —— 后者和绘制的先后顺序不保证。
         val recordThrottle = remember(
             appearance.bottomFrosted,
-            appearance.floatingNavBar,
+            appearance.navBarStyle,
             appearance.blurRadiusDp,
+            appearance.liquidGlassBlurDp,
+            appearance.liquidGlassRefractionHeightDp,
+            appearance.liquidGlassRefractionAmountDp,
             // 主题色 / 深浅色一变，底栏和迷你播放器里的模糊内容必须重录，
             // 否则切到深色后它们还糊着浅色的旧画面
             appearance.themeMode,
             appearance.accentColor
         ) { RecordThrottle(every = 2) }
-        // 没开模糊（开关关了 / 强度 0 / 贴底样式）就完全不用录，省掉整屏重绘
-        val blurActive = appearance.bottomFrosted &&
-            appearance.floatingNavBar &&
+        // 没开效果（开关关了 / 参数全为 0 / 贴底样式）就完全不用录，省掉整屏重绘。
+        // 旧悬浮底栏使用 blurRadiusDp；Liquid Glass 使用自己独立的三个参数。
+        val floatingStyle = appearance.navBarStyle != BottomBarStyle.CLASSIC
+        // Liquid Glass 不再提供实时效果开关，始终保持开启；参数全为 0 时才跳过录制。
+        val liquidGlassEffectActive = appearance.navBarStyle == BottomBarStyle.LIQUID_GLASS &&
+            (
+                appearance.liquidGlassBlurDp > 0f ||
+                    (appearance.liquidGlassRefractionHeightDp > 0f &&
+                        appearance.liquidGlassRefractionAmountDp > 0f)
+                )
+        val floatingBlurActive = appearance.navBarStyle == BottomBarStyle.FLOATING &&
+            appearance.bottomFrosted &&
             appearance.blurRadiusDp > 0f
-        // 底部悬浮区（迷你播放器 + 胶囊 + 内边距）大约这么高，留够余量
-        val blurStripPx = with(LocalDensity.current) { 360.dp.toPx() }
+        val blurActive = glassSupported && (liquidGlassEffectActive || floatingBlurActive)
+        // 底部悬浮区（迷你播放器 + 胶囊 + 内边距 + 手势条）留够余量
+        val blurStripPx = with(LocalDensity.current) { 460.dp.toPx() }
 
 
         // 内容铺满整屏 —— 底部悬浮条必须叠在它上面，才真的「浮」起来。
@@ -609,7 +672,7 @@ private fun MusicApp(
                 when (tab) {
                     0 -> SearchScreen(
                         onPlaySong = { list: List<Song>, index: Int ->
-                            controller.playAll(list, index)
+                            controller.playFromList(list, index)
                         },
                         onOpenPlayer = { showPlayer = true },
                         onDownload = { song ->
@@ -633,7 +696,7 @@ private fun MusicApp(
                         },
                         onBack = { searchViewModel.clearImportedPlaylist() },
                         onPlaySong = { index ->
-                            controller.playAll(importState.songs, index)
+                            controller.playFromList(importState.songs, index)
                             showPlayer = true
                         },
                         onOpenSaved = searchViewModel::openSavedPlaylist,
@@ -701,7 +764,7 @@ private fun MusicApp(
                         batch = batchDownload,
                         savedPlaylists = savedPlaylists,
                         onPlaySong = { songs, index ->
-                            controller.playAll(songs, index)
+                            controller.playFromList(songs, index)
                             showPlayer = true
                         },
                         onAddToPlaylist = { songsToAdd = it },
@@ -770,8 +833,23 @@ private fun MusicApp(
                         onBlurRadiusChange = { radius ->
                             onAppearanceChange(appearance.copy(blurRadiusDp = radius))
                         },
-                        onFloatingNavBarChange = { floating ->
-                            onAppearanceChange(appearance.copy(floatingNavBar = floating))
+                        onLiquidGlassBlurChange = { radius ->
+                            onAppearanceChange(appearance.copy(liquidGlassBlurDp = radius))
+                        },
+                        onLiquidGlassRefractionHeightChange = { height ->
+                            onAppearanceChange(appearance.copy(liquidGlassRefractionHeightDp = height))
+                        },
+                        onLiquidGlassRefractionAmountChange = { amount ->
+                            onAppearanceChange(appearance.copy(liquidGlassRefractionAmountDp = amount))
+                        },
+                        onNavBarStyleChange = { style ->
+                            onAppearanceChange(
+                                appearance.copy(
+                                    navBarStyle = style,
+                                    // 保留旧字段，降级或旧版本读到时行为一致
+                                    floatingNavBar = style != BottomBarStyle.CLASSIC
+                                )
+                            )
                         },
                         onDefaultPlayerViewChange = { view ->
                             onAppearanceChange(appearance.copy(defaultPlayerView = view))
@@ -829,10 +907,10 @@ private fun MusicApp(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
         ) {
-                // 只有「贴底」样式才垫渐变：那种样式下栏是不透明的，需要一层过渡避免硬切。
-                // 悬浮样式**不能**垫 —— 垫了就变成一整块底色，胶囊看起来像贴在色块上，
-                // 后面的列表也看不见了。悬浮的意义就是内容从胶囊底下穿过去。
-                if (!appearance.floatingNavBar) {
+                // 只有「经典贴底」样式才垫渐变：那种样式下栏是不透明的，需要一层过渡避免硬切。
+                // 悬浮 / Liquid Glass 样式**不能**垫 —— 垫了就变成一整块底色，
+                // 胶囊看起来像贴在色块上，后面的列表也看不见了。
+                if (appearance.navBarStyle == BottomBarStyle.CLASSIC) {
                     Box(
                         modifier = Modifier
                             .matchParentSize()
@@ -851,15 +929,31 @@ private fun MusicApp(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(
-                            if (appearance.floatingNavBar) Modifier.navigationBarsPadding()
-                            else Modifier
+                            if (appearance.navBarStyle != BottomBarStyle.CLASSIC) {
+                                Modifier.navigationBarsPadding()
+                            } else {
+                                Modifier
+                            }
                         )
                         .padding(
-                            horizontal = if (appearance.floatingNavBar) 16.dp else 0.dp,
-                            vertical = if (appearance.floatingNavBar) 8.dp else 0.dp
-                        ),
+                            horizontal = when (appearance.navBarStyle) {
+                                BottomBarStyle.CLASSIC -> 0.dp
+                                BottomBarStyle.FLOATING -> 16.dp
+                                BottomBarStyle.LIQUID_GLASS -> 14.dp
+                            },
+                            vertical = when (appearance.navBarStyle) {
+                                BottomBarStyle.CLASSIC -> 0.dp
+                                BottomBarStyle.FLOATING -> 8.dp
+                                BottomBarStyle.LIQUID_GLASS -> 9.dp
+                            }
+                        )
+                        .onSizeChanged { bottomOverlayHeightPx = it.height },
                     verticalArrangement = Arrangement.spacedBy(
-                        if (appearance.floatingNavBar) 8.dp else 0.dp
+                        when (appearance.navBarStyle) {
+                            BottomBarStyle.CLASSIC -> 0.dp
+                            BottomBarStyle.FLOATING -> 8.dp
+                            BottomBarStyle.LIQUID_GLASS -> 10.dp
+                        }
                     )
                 ) {
                     AnimatedVisibility(
@@ -868,9 +962,14 @@ private fun MusicApp(
                         exit = slideOutVertically { it } + fadeOut()
                     ) {
                         MiniPlayerBar(
-                            floating = appearance.floatingNavBar,
+                            style = appearance.navBarStyle,
                             blurLayer = blurLayer,
+                            backdropActive = blurActive,
                             blurRadiusDp = appearance.blurRadiusDp,
+                            liquidGlassBlurDp = appearance.liquidGlassBlurDp,
+                            liquidGlassRefractionHeightDp = appearance.liquidGlassRefractionHeightDp,
+                            liquidGlassRefractionAmountDp = appearance.liquidGlassRefractionAmountDp,
+                            glassSupported = glassSupported,
 
                             state = state,
                             progressFlow = controller.progress,
@@ -882,9 +981,14 @@ private fun MusicApp(
                     }
 
                     TabBar(
-                        floating = appearance.floatingNavBar,
+                        style = appearance.navBarStyle,
                         blurLayer = blurLayer,
+                        backdropActive = blurActive,
                         blurRadiusDp = appearance.blurRadiusDp,
+                        liquidGlassBlurDp = appearance.liquidGlassBlurDp,
+                        liquidGlassRefractionHeightDp = appearance.liquidGlassRefractionHeightDp,
+                        liquidGlassRefractionAmountDp = appearance.liquidGlassRefractionAmountDp,
+                        glassSupported = glassSupported,
 
                         selectedIndex = selectedTab,
                         onSelect = { index -> selectedTab = index }
@@ -1024,10 +1128,50 @@ private fun MusicApp(
             songs = songsToAdd,
             playlists = savedPlaylists,
             onPick = { playlist ->
-                toast(searchViewModel.addSongsToPlaylist(playlist.playlistId, songsToAdd))
+                val pendingSongs = songsToAdd
+                val duplicates = searchViewModel.findPlaylistDuplicates(playlist.playlistId, pendingSongs)
                 songsToAdd = emptyList()
+                if (duplicates.isEmpty()) {
+                    toast(searchViewModel.addSongsToPlaylist(playlist.playlistId, pendingSongs))
+                } else {
+                    pendingPlaylistAdd = PendingPlaylistAdd(
+                        playlistId = playlist.playlistId,
+                        playlistName = playlist.name,
+                        songs = pendingSongs,
+                        duplicates = duplicates
+                    )
+                }
             },
             onDismiss = { songsToAdd = emptyList() }
+        )
+    }
+
+    // ---- 发现重复歌曲：选择替换已有歌曲或跳过重复项
+    pendingPlaylistAdd?.let { pending ->
+        DuplicateSongsToPlaylistDialog(
+            playlistName = pending.playlistName,
+            duplicates = pending.duplicates,
+            onReplace = {
+                toast(
+                    searchViewModel.addSongsToPlaylist(
+                        pending.playlistId,
+                        pending.songs,
+                        replaceDuplicates = true
+                    )
+                )
+                pendingPlaylistAdd = null
+            },
+            onSkip = {
+                toast(
+                    searchViewModel.addSongsToPlaylist(
+                        pending.playlistId,
+                        pending.songs,
+                        replaceDuplicates = false
+                    )
+                )
+                pendingPlaylistAdd = null
+            },
+            onDismiss = { pendingPlaylistAdd = null }
         )
     }
 
@@ -1207,18 +1351,37 @@ private fun MusicApp(
  */
 @Composable
 private fun TabBar(
-    floating: Boolean,
+    style: BottomBarStyle,
     blurLayer: GraphicsLayer,
+    backdropActive: Boolean,
     blurRadiusDp: Float,
+    liquidGlassBlurDp: Float,
+    liquidGlassRefractionHeightDp: Float,
+    liquidGlassRefractionAmountDp: Float,
+    glassSupported: Boolean,
     selectedIndex: Int,
     onSelect: (Int) -> Unit
 ) {
+    if (style == BottomBarStyle.LIQUID_GLASS) {
+        LiquidTabBar(
+            backdropLayer = blurLayer.takeIf { backdropActive },
+            liquidGlassBlurDp = liquidGlassBlurDp,
+            liquidGlassRefractionHeightDp = liquidGlassRefractionHeightDp,
+            liquidGlassRefractionAmountDp = liquidGlassRefractionAmountDp,
+            glassSupported = glassSupported,
+            selectedIndex = selectedIndex,
+            onSelect = onSelect
+        )
+        return
+    }
+
+    val floating = style == BottomBarStyle.FLOATING
     val frosting = LocalFrosting.current
     // 模糊只在「悬浮」样式下启用：贴底时整条栏是实心的，背后没有内容要透，
     // 再叠一层模糊纯属浪费。设备跑不动时也退回不透明底色。
     // 注意：这里不判断强度是否为 0 —— 强度 0 时也要走「磨砂态」，
     // 那样底色是透明的，栏就是全透明（只是不模糊），符合「0 = 全透明」的预期
-    val frosted = frosting.navBar && floating && rememberGlassSupported()
+    val frosted = frosting.navBar && floating && glassSupported
     // 导航栏用「模糊 + 主题色面板」和纯模糊的迷你播放器区分开；
     // 但强度为 0 时要连底色一起去掉，否则只剩一块白板（模糊层不画了）
     val tint = if (frosted && blurRadiusDp <= 0f) {
@@ -1278,12 +1441,7 @@ private fun TabBar(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Icon(
-                        imageVector = when (tab) {
-                            MainTab.Search -> Icons.Default.Search
-                            MainTab.Playlist -> Icons.AutoMirrored.Filled.PlaylistAdd
-                            MainTab.Download -> Icons.Default.Download
-                            MainTab.Settings -> Icons.Default.Settings
-                        },
+                        imageVector = tabIcon(tab),
                         contentDescription = tab.label,
                         tint = barForeground(frosted, selected),
                         modifier = Modifier.size(21.dp)
@@ -1298,6 +1456,281 @@ private fun TabBar(
                 }
             }
         }
+    }
+}
+
+private fun tabIcon(tab: MainTab) = when (tab) {
+    MainTab.Search -> Icons.Default.Search
+    MainTab.Playlist -> Icons.AutoMirrored.Filled.PlaylistAdd
+    MainTab.Download -> Icons.Default.Download
+    MainTab.Settings -> Icons.Default.Settings
+}
+
+/**
+ * iOS 26 Liquid Glass 导航胶囊。
+ *
+ * 选中胶囊用 spring 在标签之间滑动，移动时轻微横向拉伸、纵向压扁，
+ * 落位后再给一次高光脉冲，模拟液滴被吸附到新位置的手感。
+ */
+@Composable
+private fun LiquidTabBar(
+    backdropLayer: GraphicsLayer?,
+    liquidGlassBlurDp: Float,
+    liquidGlassRefractionHeightDp: Float,
+    liquidGlassRefractionAmountDp: Float,
+    glassSupported: Boolean,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit
+) {
+    val dark = isDarkTheme()
+    val accent = MaterialTheme.colorScheme.primary
+    val contentColor = if (dark) Color.White else Color.Black
+    val containerColor = if (dark) {
+        Color(0xFF121212).copy(alpha = 0.40f)
+    } else {
+        Color(0xFFFAFAFA).copy(alpha = 0.40f)
+    }
+    val tabs = MainTab.entries
+    val tabsBackdrop = rememberGraphicsLayer()
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    var panelOrigin by remember { mutableStateOf(Offset.Zero) }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .onGloballyPositioned { panelOrigin = it.positionInRoot() },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        val density = LocalDensity.current
+        val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
+        val paddingPx = with(density) { 4.dp.toPx() }
+        val panelWidthPx = constraints.maxWidth.toFloat()
+        val tabWidthPx = (panelWidthPx - paddingPx * 2f) / tabs.size
+
+        val offsetAnimation = remember { Animatable(0f) }
+        fun panelOffsetPx(): Float {
+            val fraction = (offsetAnimation.value / constraints.maxWidth)
+                .fastCoerceIn(-1f, 1f)
+            return with(density) {
+                4.dp.toPx() * fraction.sign * EaseOut.transform(abs(fraction))
+            }
+        }
+
+        val animationScope = rememberCoroutineScope()
+        var currentIndex by remember { mutableIntStateOf(selectedIndex) }
+
+        val dragAnimation = remember(animationScope, tabWidthPx, constraints.maxWidth) {
+            LiquidDragAnimation(
+                animationScope = animationScope,
+                initialValue = selectedIndex.toFloat(),
+                valueRange = 0f..(tabs.size - 1).toFloat(),
+                visibilityThreshold = 0.001f,
+                initialScale = 1f,
+                pressedScale = 78f / 56f,
+                onDragStarted = {},
+                onDragStopped = {
+                    val targetIndex = kotlin.math.round(targetValue)
+                        .toInt()
+                        .coerceIn(0, tabs.size - 1)
+                    currentIndex = targetIndex
+                    animateToValue(targetIndex.toFloat())
+                    animationScope.launch {
+                        offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f))
+                    }
+                },
+                onDrag = { _, dragAmount ->
+                    updateValue(
+                        (
+                            targetValue +
+                                dragAmount.x / tabWidthPx * if (isLtr) 1f else -1f
+                            ).fastCoerceIn(0f, (tabs.size - 1).toFloat())
+                    )
+                    animationScope.launch {
+                        offsetAnimation.snapTo(offsetAnimation.value + dragAmount.x)
+                    }
+                }
+            )
+        }
+
+        LaunchedEffect(selectedIndex) {
+            currentIndex = selectedIndex
+        }
+        LaunchedEffect(dragAnimation) {
+            snapshotFlow { currentIndex }
+                .drop(1)
+                .collectLatest { index ->
+                    dragAnimation.animateToValue(index.toFloat())
+                    latestOnSelect(index)
+                }
+        }
+
+        val interactiveHighlight = remember(animationScope, tabWidthPx, tabs.size) {
+            LiquidInteractiveHighlight(
+                animationScope = animationScope,
+                position = { size, _ ->
+                    Offset(
+                        x = (dragAnimation.value + 0.5f) * tabWidthPx + panelOffsetPx(),
+                        y = size.height / 2f
+                    )
+                }
+            )
+        }
+
+        // 外层玻璃容器：真实 backdrop 上的 vibrancy + 模糊 + 24dp 边缘折射。
+        LiquidGlassPanel(
+            modifier = Modifier.matchParentSize(),
+            backdropLayer = backdropLayer,
+            blurRadiusDp = liquidGlassBlurDp,
+            glassSupported = glassSupported,
+            refractionHeightDp = liquidGlassRefractionHeightDp.dp,
+            refractionAmountDp = liquidGlassRefractionAmountDp.dp,
+            elevation = 12.dp,
+            highlightOverlayModifier = interactiveHighlight.modifier
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    val selected = index == selectedIndex
+                    val baseColor = if (selected && (!glassSupported || backdropLayer == null)) {
+                        accent
+                    } else {
+                        contentColor
+                    }
+                    LiquidTabColumn(
+                        tab = tab,
+                        color = baseColor,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clickableNoRipple { onSelect(index) }
+                    )
+                }
+            }
+        }
+
+        // demo 的 tabsBackdrop：一份强调色的隐藏标签层，供选中胶囊作为组合 backdrop。
+        Row(
+            modifier = Modifier
+                .clearAndSetSemantics {}
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+                .height(56.dp)
+                .alpha(0f)
+                .drawWithContent {
+                    tabsBackdrop.record {
+                        this@drawWithContent.drawContent()
+                    }
+                    drawContent()
+                }
+                .background(containerColor)
+                .background(accent.copy(alpha = if (dark) 0.10f else 0.07f)),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            tabs.forEach { tab ->
+                LiquidTabColumn(
+                    tab = tab,
+                    color = accent,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            val scale = lerp(
+                                1f,
+                                1.2f,
+                                dragAnimation.pressProgress.coerceIn(0f, 1f)
+                            )
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                )
+            }
+        }
+
+        // 选中态液态胶囊：可点击切换驱动，也可直接按住拖动跨标签。
+        Box(
+            modifier = Modifier
+                .padding(horizontal = 4.dp)
+                .graphicsLayer {
+                    val position = dragAnimation.value
+                    translationX = if (isLtr) {
+                        position * tabWidthPx + panelOffsetPx()
+                    } else {
+                        size.width - (position + 1f) * tabWidthPx + panelOffsetPx()
+                    }
+                    scaleX = dragAnimation.scaleX
+                    scaleY = dragAnimation.scaleY
+                    val velocity = dragAnimation.velocity / 10f
+                    scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                    scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+
+                    val press = dragAnimation.pressProgress.coerceIn(0f, 1f)
+                    shadowElevation = 10.dp.toPx() * press
+                    shape = LiquidGlassCapsuleShape
+                }
+                .then(interactiveHighlight.gestureModifier)
+                .then(dragAnimation.modifier)
+                .height(56.dp)
+                .fillMaxWidth(1f / tabs.size)
+        ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(LiquidGlassCapsuleShape)
+            ) {
+                LiquidGlassSelectionBackdrop(
+                    modifier = Modifier.matchParentSize(),
+                    mainBackdropLayer = backdropLayer,
+                    tabsBackdropLayer = tabsBackdrop,
+                    glassSupported = glassSupported,
+                    panelOrigin = panelOrigin,
+                    indicatorPosition = { dragAnimation.value },
+                    panelOffsetPx = { panelOffsetPx() },
+                    tabWidthPx = tabWidthPx,
+                    tabsContentWidthPx = tabWidthPx * tabs.size,
+                    panelWidthPx = panelWidthPx,
+                    paddingPx = paddingPx,
+                    isLtr = isLtr,
+                    pressProgress = { dragAnimation.pressProgress },
+                    dark = dark
+                )
+                LiquidGlassSelectionMaterial(
+                    modifier = Modifier.matchParentSize(),
+                    dark = dark,
+                    pressProgress = { dragAnimation.pressProgress }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiquidTabColumn(
+    tab: MainTab,
+    color: Color,
+    modifier: Modifier
+) {
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+    ) {
+        Icon(
+            imageVector = tabIcon(tab),
+            contentDescription = tab.label,
+            tint = color,
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = tab.label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            color = color
+        )
     }
 }
 
@@ -1345,7 +1778,7 @@ private fun isDarkTheme(): Boolean =
  * 磨砂态**不加任何着色**（完全透明）—— 栏里看到的就是「被糊掉的背后内容」本身，
  * 而不是「一层半透明色 + 模糊」。加了着色会显得像蒙了层纱，反而不像毛玻璃。
  *
- * 没开磨砂时才用主题底色，且几乎不透明。
+ * 经典贴底栏使用完全不透明的主题底色；普通悬浮样式关闭磨砂时才用 94% 半透明底色。
  */
 @Composable
 private fun bottomBarTint(
@@ -1353,7 +1786,11 @@ private fun bottomBarTint(
     floating: Boolean,
     darkPanel: Boolean = false
 ): Color {
-    if (!frosted) return MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+    if (!frosted) {
+        // 经典贴底栏必须是完全不透明的实心表面，不能透出后面滚动的列表。
+        if (!floating) return MaterialTheme.colorScheme.surface
+        return MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+    }
     // 导航栏：跟随主题取白/黑，但把不透明度拉高，做成一块「实」面板，
     // 和纯模糊（全透明）的迷你播放器区分开
     if (darkPanel) {
@@ -1411,11 +1848,19 @@ private fun barSelectedPill(frosted: Boolean, darkPanel: Boolean = false): Color
     else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
 }
 
+/**
+ * iOS 26 Liquid Glass 迷你播放器。
+ *
+ * 与导航胶囊共用同一套 backdrop，但高度略低、折射更克制，
+ * 让两个悬浮控件看得出层次又不互相抢视线。
+ */
 @Composable
-private fun MiniPlayerBar(
-    floating: Boolean,
-    blurLayer: GraphicsLayer,
-    blurRadiusDp: Float,
+private fun LiquidMiniPlayerBar(
+    backdropLayer: GraphicsLayer?,
+    liquidGlassBlurDp: Float,
+    liquidGlassRefractionHeightDp: Float,
+    liquidGlassRefractionAmountDp: Float,
+    glassSupported: Boolean,
     state: PlayerUiState,
     progressFlow: StateFlow<PlaybackProgress>,
     onExpand: () -> Unit,
@@ -1423,6 +1868,193 @@ private fun MiniPlayerBar(
     onNext: () -> Unit,
     onOpenQueue: () -> Unit
 ) {
+    val song = state.currentSong ?: return
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    val dark = isDarkTheme()
+    val titleColor = if (dark) Color.White else MaterialTheme.colorScheme.onSurface
+    val subColor = if (dark) {
+        Color.White.copy(alpha = 0.64f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val fraction = if (progress.durationMs > 0) {
+        (progress.positionMs.toFloat() / progress.durationMs).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val shape = RoundedCornerShape(20.dp)
+
+    // 与「悬浮胶囊」迷你播放器完全相同的布局与 20dp 圆角，
+    // 仅把底材换成 Liquid Glass（实时模糊 + AGSL 边缘折射）。
+    LiquidGlassPanel(
+        modifier = Modifier.fillMaxWidth(),
+        backdropLayer = backdropLayer,
+        blurRadiusDp = liquidGlassBlurDp,
+        glassSupported = glassSupported,
+        refractionHeightDp = liquidGlassRefractionHeightDp.dp,
+        refractionAmountDp = liquidGlassRefractionAmountDp.dp,
+        elevation = 12.dp,
+        shape = shape,
+        cornerRadiusDp = 20.dp
+    ) {
+        MiniPlayerContent(
+            song = song,
+            state = state,
+            fraction = fraction,
+            titleColor = titleColor,
+            subColor = subColor,
+            onExpand = onExpand,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            onOpenQueue = onOpenQueue
+        )
+    }
+}
+
+@Composable
+private fun MiniPlayerContent(
+    song: Song,
+    state: PlayerUiState,
+    fraction: Float,
+    titleColor: Color,
+    subColor: Color,
+    onExpand: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onOpenQueue: () -> Unit
+) {
+    Column {
+        // 细进度条，给出播放进度的直观反馈
+        LinearProgressIndicator(
+            progress = { fraction },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp),
+            drawStopIndicator = {}
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // 左侧整块（封面+文字）点击展开全屏歌词
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(onClick = onExpand),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (song.pic.isNotBlank()) {
+                        AsyncImage(
+                            model = song.pic,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = "暂无封面",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = song.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = song.artist,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = subColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+            }
+
+            CompositionLocalProvider(
+                LocalContentColor provides titleColor
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    IconButton(onClick = onTogglePlay) {
+                        Icon(
+                            imageVector = if (state.isPlaying) Icons.Default.Pause
+                            else Icons.Default.PlayArrow,
+                            contentDescription = if (state.isPlaying) "暂停" else "播放"
+                        )
+                    }
+                    IconButton(onClick = onNext) {
+                        Icon(Icons.Default.SkipNext, contentDescription = "下一首")
+                    }
+                    IconButton(onClick = onOpenQueue) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.PlaylistPlay,
+                            contentDescription = "播放队列"
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniPlayerBar(
+    style: BottomBarStyle,
+    blurLayer: GraphicsLayer,
+    backdropActive: Boolean,
+    blurRadiusDp: Float,
+    liquidGlassBlurDp: Float,
+    liquidGlassRefractionHeightDp: Float,
+    liquidGlassRefractionAmountDp: Float,
+    glassSupported: Boolean,
+    state: PlayerUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
+    onExpand: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onNext: () -> Unit,
+    onOpenQueue: () -> Unit
+) {
+    if (style == BottomBarStyle.LIQUID_GLASS) {
+        LiquidMiniPlayerBar(
+            backdropLayer = blurLayer.takeIf { backdropActive },
+            liquidGlassBlurDp = liquidGlassBlurDp,
+            liquidGlassRefractionHeightDp = liquidGlassRefractionHeightDp,
+            liquidGlassRefractionAmountDp = liquidGlassRefractionAmountDp,
+            glassSupported = glassSupported,
+            state = state,
+            progressFlow = progressFlow,
+            onExpand = onExpand,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            onOpenQueue = onOpenQueue
+        )
+        return
+    }
+
+    val floating = style == BottomBarStyle.FLOATING
     val song = state.currentSong ?: return
     // 进度在这里单独订阅：只有这条迷你条会随进度重组，外层页面不受影响
     val progress by progressFlow.collectAsStateWithLifecycle()
@@ -1432,10 +2064,9 @@ private fun MiniPlayerBar(
     // 同样只在悬浮样式下才模糊（贴底时是实心栏）
     // 注意：这里不判断强度是否为 0 —— 强度 0 时也要走「磨砂态」，
     // 那样底色是透明的，栏就是全透明（只是不模糊），符合「0 = 全透明」的预期
-    val frosted = frosting.navBar && floating && rememberGlassSupported()
+    val frosted = frosting.navBar && floating && glassSupported
     val tint = bottomBarTint(frosted = frosted, floating = floating)
     // 玻璃上的文字颜色跟着深浅色走（深色主题用白，浅色主题用主题前景色）
-    val onGlassDark = isDarkTheme()
     val titleColor = if (frosted) Color.White else MaterialTheme.colorScheme.onSurface
     val subColor = if (frosted) Color.White.copy(alpha = 0.62f)
     else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1466,103 +2097,19 @@ private fun MiniPlayerBar(
             radius = if (frosted) blurRadiusDp.dp else 0.dp
         )
 
-        Column {
-            // 细进度条，给出播放进度的直观反馈
-            val fraction = if (progress.durationMs > 0) {
-                (progress.positionMs.toFloat() / progress.durationMs).coerceIn(0f, 1f)
-            } else 0f
-            LinearProgressIndicator(
-                progress = { fraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                drawStopIndicator = {}
-            )
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // 左侧整块（封面+文字）点击展开全屏歌词
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(onClick = onExpand),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surface),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (song.pic.isNotBlank()) {
-                            AsyncImage(
-                                model = song.pic,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                Icons.Default.MusicNote,
-                                contentDescription = "暂无封面",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = song.name,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = titleColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = song.artist,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = subColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                }
-
-                CompositionLocalProvider(
-                    LocalContentColor provides titleColor
-                ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    IconButton(onClick = onTogglePlay) {
-                        Icon(
-                            imageVector = if (state.isPlaying) Icons.Default.Pause
-                            else Icons.Default.PlayArrow,
-                            contentDescription = if (state.isPlaying) "暂停" else "播放"
-                        )
-                    }
-                    IconButton(onClick = onNext) {
-                        Icon(Icons.Default.SkipNext, contentDescription = "下一首")
-                    }
-                    IconButton(onClick = onOpenQueue) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.PlaylistPlay,
-                            contentDescription = "播放队列"
-                        )
-                    }
-                }
-                }
-            }
-        }
+        val fraction = if (progress.durationMs > 0) {
+            (progress.positionMs.toFloat() / progress.durationMs).coerceIn(0f, 1f)
+        } else 0f
+        MiniPlayerContent(
+            song = song,
+            state = state,
+            fraction = fraction,
+            titleColor = titleColor,
+            subColor = subColor,
+            onExpand = onExpand,
+            onTogglePlay = onTogglePlay,
+            onNext = onNext,
+            onOpenQueue = onOpenQueue
+        )
     }
 }

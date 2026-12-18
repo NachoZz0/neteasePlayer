@@ -66,8 +66,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.metingmusic.data.local.Appearance
+import com.example.metingmusic.data.local.BottomBarStyle
 import com.example.metingmusic.data.local.ThemeMode
 import com.example.metingmusic.ui.theme.clickableNoRipple
+import com.example.metingmusic.ui.theme.LiquidGlassSlider
 import com.example.metingmusic.ui.theme.glassCard
 import com.example.metingmusic.ui.theme.rememberGlassSupported
 import kotlin.math.roundToInt
@@ -112,7 +114,7 @@ private const val API_DOC_URL = "https://api.qijieya.cn/meting/"
  *
  * 用枚举而不是几个布尔量：层级是互斥的，用布尔量会出现「同时打开两个子页」的非法状态。
  */
-private enum class SettingsPage { Main, Theme, Background, Player, About }
+private enum class SettingsPage { Main, Theme, LiquidGlass, Background, Player, About }
 
 /**
  * 设置页。
@@ -137,7 +139,10 @@ fun SettingsScreen(
     onGlobalBlurChange: (Boolean) -> Unit,
     onBottomFrostedChange: (Boolean) -> Unit,
     onBlurRadiusChange: (Float) -> Unit,
-    onFloatingNavBarChange: (Boolean) -> Unit,
+    onLiquidGlassBlurChange: (Float) -> Unit,
+    onLiquidGlassRefractionHeightChange: (Float) -> Unit,
+    onLiquidGlassRefractionAmountChange: (Float) -> Unit,
+    onNavBarStyleChange: (BottomBarStyle) -> Unit,
     onLyricDepthChange: (Boolean) -> Unit,
     onAudioQualityChange: (String) -> Unit,
     onKeepProgressChange: (Boolean) -> Unit,
@@ -170,7 +175,7 @@ fun SettingsScreen(
     // 手势返回：在二级页时先退回一级，而不是直接退出应用。
     // 播放页开着时让出返回键 —— 否则按返回会先关掉设置二级页，播放页纹丝不动。
     BackHandler(enabled = page != SettingsPage.Main && !playerOpen) {
-        page = SettingsPage.Main
+        page = if (page == SettingsPage.LiquidGlass) SettingsPage.Theme else SettingsPage.Main
     }
 
     AnimatedContent(
@@ -205,8 +210,19 @@ fun SettingsScreen(
                 onGlobalBlurChange = onGlobalBlurChange,
                 onBottomFrostedChange = onBottomFrostedChange,
                 onBlurRadiusChange = onBlurRadiusChange,
-                onFloatingNavBarChange = onFloatingNavBarChange,
+                onNavBarStyleChange = onNavBarStyleChange,
+                onOpenLiquidGlassSettings = { page = SettingsPage.LiquidGlass },
                 onBack = { page = SettingsPage.Main },
+                contentBottomPadding = contentBottomPadding
+            )
+
+            SettingsPage.LiquidGlass -> LiquidGlassSettingsPage(
+                appearance = appearance,
+                glassSupported = glassSupported,
+                onLiquidGlassBlurChange = onLiquidGlassBlurChange,
+                onLiquidGlassRefractionHeightChange = onLiquidGlassRefractionHeightChange,
+                onLiquidGlassRefractionAmountChange = onLiquidGlassRefractionAmountChange,
+                onBack = { page = SettingsPage.Theme },
                 contentBottomPadding = contentBottomPadding
             )
 
@@ -324,7 +340,7 @@ private fun AboutPage(
             InfoRow(label = "版本", value = versionName)
             SettingRow(
                 title = "音源",
-                subtitle = "Meting API · 点击查看接口文档"
+                subtitle = "感谢 祈杰の Meting-API · 点击查看接口文档"
             ) {
                 TextButton(onClick = {
                     runCatching { uriHandler.openUri(API_DOC_URL) }
@@ -345,7 +361,7 @@ private fun AboutPage(
             SectionHeader(icon = Icons.Default.Refresh, title = "更新")
             SettingRow(
                 title = "自动检查更新",
-                subtitle = "启动后静默检查 GitHub Release（默认开启）"
+                subtitle = "启动后静默检查更新"
             ) {
                 Switch(
                     checked = appearance.autoCheckUpdate,
@@ -355,7 +371,7 @@ private fun AboutPage(
             SettingRow(
                 title = "检查更新",
                 subtitle = when (updateState) {
-                    UpdateUiState.Idle -> "从 GitHub Release 获取最新版本"
+                    UpdateUiState.Idle -> "获取最新版本"
                     UpdateUiState.Checking -> "正在检查…"
                     UpdateUiState.UpToDate -> "已经是最新版本"
                     is UpdateUiState.Failed -> updateState.message
@@ -386,7 +402,8 @@ private fun ThemePage(
     onGlobalBlurChange: (Boolean) -> Unit,
     onBottomFrostedChange: (Boolean) -> Unit,
     onBlurRadiusChange: (Float) -> Unit,
-    onFloatingNavBarChange: (Boolean) -> Unit,
+    onNavBarStyleChange: (BottomBarStyle) -> Unit,
+    onOpenLiquidGlassSettings: () -> Unit,
     onBack: () -> Unit,
     contentBottomPadding: PaddingValues
 ) {
@@ -443,11 +460,11 @@ private fun ThemePage(
         item {
             SectionHeader(icon = Icons.Default.BlurOn, title = "磨砂与底栏")
             SettingRow(
-                title = "全局磨砂质感",
+                title = "全局磨砂质感(Android 13+)",
                 subtitle = if (glassSupported) {
-                    "卡片 / 歌单行 / 按钮变成半透明玻璃（不改变背景）"
+                    "为每个卡片添加半透明背景"
                 } else {
-                    "当前设备不支持（需要 Android 13+ 且内存足够）"
+                    "当前设备不支持（Android 13+）"
                 }
             ) {
                 Switch(
@@ -456,46 +473,152 @@ private fun ThemePage(
                     enabled = glassSupported
                 )
             }
-            SettingRow(
-                title = "底栏高级模糊",
-                subtitle = if (glassSupported) "仅悬浮样式生效" else "当前设备不支持，只能半透明"
-            ) {
-                Switch(
-                    checked = appearance.bottomFrosted,
-                    onCheckedChange = onBottomFrostedChange
-                )
-            }
-            if (appearance.bottomFrosted) {
-                SliderRow(
-                    title = "模糊强度",
-                    valueLabel = "${appearance.blurRadiusDp.roundToInt()} dp",
-                    description = when {
-                        appearance.blurRadiusDp <= 0f -> "完全透明，只保留描边"
-                        appearance.blurRadiusDp < 12f -> "几乎看不出模糊"
-                        appearance.blurRadiusDp < 30f -> "轻微磨砂，还能看出内容轮廓"
-                        appearance.blurRadiusDp < 55f -> "标准毛玻璃"
-                        else -> "重度模糊，只剩色块"
-                    },
-                    value = appearance.blurRadiusDp,
-                    range = 0f..80f,
-                    steps = 15,
-                    enabled = glassSupported,
-                    onValueChange = onBlurRadiusChange
-                )
-            }
-            SettingRow(
-                title = "悬浮样式",
-                subtitle = if (appearance.floatingNavBar) {
-                    "胶囊浮在内容之上，列表可以滚到最底"
-                } else {
-                    "贴底整条导航栏，和内容分界更明确"
+            // 底栏样式紧跟全局磨砂质感，之后再显示各样式自己的附加项。
+            DropdownSettingRow(
+                title = "底栏样式",
+                subtitle = when (appearance.navBarStyle) {
+                    BottomBarStyle.CLASSIC ->
+                        "贴底整条导航栏"
+                    BottomBarStyle.FLOATING ->
+                        "悬浮胶囊导航栏"
+                    BottomBarStyle.LIQUID_GLASS ->
+                        "液态玻璃悬浮导航栏"
+                },
+                options = BottomBarStyle.entries.map { style -> style.name to style.label },
+                selected = appearance.navBarStyle.name,
+                onSelect = { value ->
+                    BottomBarStyle.entries
+                        .firstOrNull { style -> style.name == value }
+                        ?.let(onNavBarStyleChange)
                 }
-            ) {
-                Switch(
-                    checked = appearance.floatingNavBar,
-                    onCheckedChange = onFloatingNavBarChange
+            )
+            when (appearance.navBarStyle) {
+                BottomBarStyle.FLOATING -> {
+                    SettingRow(
+                        title = "悬浮底栏高级模糊(Android 13+)",
+                        subtitle = if (glassSupported) {
+                            "仅悬浮底栏生效"
+                        } else {
+                            "当前设备不支持（Android 13+）"
+                        }
+                    ) {
+                        Switch(
+                            checked = appearance.bottomFrosted,
+                            onCheckedChange = onBottomFrostedChange
+                        )
+                    }
+                    if (appearance.bottomFrosted) {
+                        SliderRow(
+                            title = "悬浮底栏模糊强度",
+                            valueLabel = "${appearance.blurRadiusDp.roundToInt()} dp",
+                            description = when {
+                                appearance.blurRadiusDp <= 0f -> "关闭模糊"
+                                appearance.blurRadiusDp < 12f -> "几乎看不出模糊"
+                                appearance.blurRadiusDp < 30f -> "轻微模糊"
+                                appearance.blurRadiusDp < 55f -> "标准模糊"
+                                else -> "重度模糊"
+                            },
+                            value = appearance.blurRadiusDp,
+                            range = 0f..80f,
+                            steps = 15,
+                            enabled = glassSupported,
+                            onValueChange = onBlurRadiusChange
+                        )
+                    }
+                }
+
+                BottomBarStyle.LIQUID_GLASS -> {
+                    SettingRow(
+                        title = "液态玻璃参数",
+                        subtitle = "模糊 ${appearance.liquidGlassBlurDp.roundToInt()} dp · " +
+                            "折射 ${appearance.liquidGlassRefractionHeightDp.roundToInt()} / " +
+                            "${appearance.liquidGlassRefractionAmountDp.roundToInt()} dp"
+                    ) {
+                        TextButton(onClick = onOpenLiquidGlassSettings) {
+                            Text("调整")
+                        }
+                    }
+                }
+
+                BottomBarStyle.CLASSIC -> Unit
+            }
+            Spacer(Modifier.height(22.dp))
+        }
+    }
+}
+
+@Composable
+private fun LiquidGlassSettingsPage(
+    appearance: Appearance,
+    glassSupported: Boolean,
+    onLiquidGlassBlurChange: (Float) -> Unit,
+    onLiquidGlassRefractionHeightChange: (Float) -> Unit,
+    onLiquidGlassRefractionAmountChange: (Float) -> Unit,
+    onBack: () -> Unit,
+    contentBottomPadding: PaddingValues
+) {
+    LazyColumn(
+        contentPadding = contentPaddingSafe(contentBottomPadding),
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+    ) {
+        item { SubPageTitle(title = "液态玻璃参数", onBack = onBack) }
+
+        item {
+            SectionHeader(icon = Icons.Default.BlurOn, title = "液态玻璃底栏")
+            if (!glassSupported) {
+                Text(
+                    text = "当前设备不支持实时模糊，仍可使用半透明玻璃与高光效果。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             }
+            LiquidSliderRow(
+                title = "液态玻璃模糊半径",
+                valueLabel = "${appearance.liquidGlassBlurDp.roundToInt()} dp",
+                description = when {
+                    appearance.liquidGlassBlurDp <= 0f -> "关闭背景模糊，仅保留边缘折射与高光"
+                    appearance.liquidGlassBlurDp <= 2f -> "通透，能看出背景色块流动"
+                    appearance.liquidGlassBlurDp <= 10f -> "轻微磨砂，轮廓仍清晰"
+                    appearance.liquidGlassBlurDp <= 20f -> "柔和磨砂"
+                    else -> "重度模糊"
+                },
+                value = appearance.liquidGlassBlurDp,
+                range = 0f..32f,
+                enabled = glassSupported,
+                onValueChange = onLiquidGlassBlurChange
+            )
+            LiquidSliderRow(
+                title = "液态玻璃折射范围",
+                valueLabel = "${appearance.liquidGlassRefractionHeightDp.roundToInt()} dp",
+                description = when {
+                    appearance.liquidGlassRefractionHeightDp <= 0f -> "关闭边缘折射"
+                    appearance.liquidGlassRefractionHeightDp < 12f -> "轻微边缘弯折"
+                    appearance.liquidGlassRefractionHeightDp <= 35f -> "胶囊边缘放大折射"
+                    else -> "折射带较宽，背景在边缘明显弯折"
+                },
+                value = appearance.liquidGlassRefractionHeightDp,
+                range = 0f..40f,
+                enabled = glassSupported,
+                onValueChange = onLiquidGlassRefractionHeightChange
+            )
+            LiquidSliderRow(
+                title = "液态玻璃折射强度",
+                valueLabel = "${appearance.liquidGlassRefractionAmountDp.roundToInt()} dp",
+                description = when {
+                    appearance.liquidGlassRefractionAmountDp <= 0f -> "关闭边缘折射"
+                    appearance.liquidGlassRefractionAmountDp < 12f -> "轻微折射位移"
+                    appearance.liquidGlassRefractionAmountDp <= 30f -> "通透且有明显玻璃厚度"
+                    else -> "强折射，边缘内容位移较大"
+                },
+                value = appearance.liquidGlassRefractionAmountDp,
+                range = 0f..40f,
+                enabled = glassSupported,
+                onValueChange = onLiquidGlassRefractionAmountChange
+            )
+
             Spacer(Modifier.height(22.dp))
         }
     }
@@ -558,9 +681,9 @@ private fun PlayerSettingsPage(
             SettingRow(
                 title = "淡入淡出",
                 subtitle = if (appearance.fadeEnabled) {
-                    "播放/暂停/切歌时音量平滑过渡"
+                    "音量平滑过渡"
                 } else {
-                    "音量直接跳变"
+                    "无"
                 }
             ) {
                 Switch(
@@ -592,7 +715,7 @@ private fun PlayerSettingsPage(
             Spacer(Modifier.height(14.dp))
             SettingRow(
                 title = "失败自动下一首",
-                subtitle = "音源取不到时跳过，而不是停在错误上"
+                subtitle = "音源获取失败时跳过"
             ) {
                 Switch(
                     checked = appearance.skipOnError,
@@ -602,9 +725,9 @@ private fun PlayerSettingsPage(
             SettingRow(
                 title = "允许与其他应用同时播放音频",
                 subtitle = if (appearance.allowConcurrentAudio) {
-                    "不抢占音频焦点，可与其他应用同时出声（可能混音）"
+                    "可与其他应用同时播放音频"
                 } else {
-                    "独占音频焦点：其他应用播放时会暂停本应用"
+                    "其他应用播放音频时暂停"
                 }
             ) {
                 Switch(
@@ -619,7 +742,7 @@ private fun PlayerSettingsPage(
             SectionHeader(icon = Icons.Default.MusicNote, title = "播放页面")
             DropdownSettingRow(
                 title = "打开播放器默认显示",
-                subtitle = "点开播放页时先看到歌词还是封面",
+                subtitle = "点开播放页时默认显示歌词还是封面",
                 options = listOf(
                     "lyrics" to "歌词",
                     "cover" to "封面"
@@ -819,9 +942,9 @@ private fun BackgroundPage(
             SettingRow(
                 title = if (appearance.backgroundPath == null) "使用内置插画" else "已设置自定义背景",
                 subtitle = if (appearance.backgroundPath == null) {
-                    "从相册选一张图，会复制到应用内保存"
+                    "从相册选一张图"
                 } else {
-                    "图片已保存在应用目录，换图会替换掉旧的"
+                    "图片已保存"
                 }
             ) {
                 TextButton(onClick = onPickBackground) {
@@ -831,7 +954,7 @@ private fun BackgroundPage(
                 }
             }
             if (appearance.backgroundPath != null) {
-                SettingRow(title = "恢复默认背景", subtitle = "删掉已保存的背景图") {
+                SettingRow(title = "恢复默认背景", subtitle = "删除已保存的背景图") {
                     TextButton(onClick = onClearBackground) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
@@ -850,9 +973,9 @@ private fun BackgroundPage(
                 valueLabel = "${appearance.bgBlurDp.roundToInt()} dp",
                 description = when {
                     appearance.bgBlurDp <= 0f -> "不模糊"
-                    appearance.bgBlurDp < 10f -> "轻微虚化，细节还在"
-                    appearance.bgBlurDp < 24f -> "明显虚化，适合花色复杂的图"
-                    else -> "重度虚化，只剩色块"
+                    appearance.bgBlurDp <= 10f -> "轻微虚化"
+                    appearance.bgBlurDp < 24f -> "明显虚化"
+                    else -> "重度虚化"
                 },
                 value = appearance.bgBlurDp,
                 range = 0f..40f,
@@ -883,7 +1006,7 @@ private fun BackgroundPage(
                 subtitle = if (appearance.backgroundPath == null) {
                     "先设置一张背景图才能取色"
                 } else {
-                    "自动挑出背景里最显眼的颜色当主题色"
+                    "自动选择背景里的颜色当主题色"
                 }
             ) {
                 Switch(
@@ -1094,6 +1217,50 @@ private fun SliderRow(
             valueRange = range,
             steps = steps,
             enabled = enabled
+        )
+    }
+}
+
+/** 液态玻璃参数页专用：Demo 同款胶囊滑块卡片。 */
+@Composable
+private fun LiquidSliderRow(
+    title: String,
+    valueLabel: String,
+    description: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    enabled: Boolean = true
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp)
+            .glassCard(corner = 14.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text = title, style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.weight(1f))
+            Text(
+                text = valueLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = description,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        LiquidGlassSlider(
+            value = { value },
+            onValueChange = onValueChange,
+            valueRange = range,
+            enabled = enabled,
+            modifier = Modifier.padding(horizontal = 4.dp)
         )
     }
 }

@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -26,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.metingmusic.data.local.PlaylistDuplicatePair
 import com.example.metingmusic.data.local.SavedPlaylist
 import com.example.metingmusic.data.model.Song
 import com.example.metingmusic.ui.theme.clickableNoRipple
@@ -112,6 +116,83 @@ fun AddToPlaylistDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
+/** 加入歌单前发现重复歌曲时的确认界面。 */
+@Composable
+internal fun DuplicateSongsToPlaylistDialog(
+    playlistName: String,
+    duplicates: List<PlaylistDuplicatePair>,
+    onReplace: () -> Unit,
+    onSkip: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = { Text("发现重复歌曲", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text(
+                    text = "歌单「$playlistName」中已存在以下 ${duplicates.size} 首重复歌曲：",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 220.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    duplicates.forEach { pair ->
+                        Column {
+                            Text(
+                                text = "· ${pair.incoming.name} - ${pair.incoming.artist}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (pair.existing.isLocalUpload) {
+                                    "歌单中已有本地版本"
+                                } else {
+                                    "歌单中已有在线版本"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(start = 10.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = "选择「替换已有」会用本次歌曲覆盖歌单里的重复项；选择「跳过重复」只加入其余歌曲。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onSkip) { Text("跳过重复") }
+                TextButton(onClick = onReplace) {
+                    Text("替换已有", fontWeight = FontWeight.Bold)
+                }
+            }
         }
     )
 }
