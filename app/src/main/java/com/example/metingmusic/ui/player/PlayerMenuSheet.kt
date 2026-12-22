@@ -184,8 +184,12 @@ fun PlayerMenuSheet(
             MenuRow(
                 icon = Icons.AutoMirrored.Filled.OpenInNew,
                 title = "在网易云打开",
-                subtitle = "在浏览器或网易云音乐中查看当前歌曲",
-                enabled = song != null,
+                subtitle = if (song?.isLocalUpload == true) {
+                    "本地导入歌曲不支持此功能"
+                } else {
+                    "在浏览器或网易云音乐中查看当前歌曲"
+                },
+                enabled = song != null && !song.isLocalUpload,
                 onClick = onOpenInNetease
             )
 

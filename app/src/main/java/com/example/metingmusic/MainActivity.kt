@@ -1293,7 +1293,9 @@ private fun MusicApp(
                 showMenu = false
                 val song = state.currentSong
                 val neteaseId = song?.id?.filter { it.isDigit() }
-                if (song == null || neteaseId.isNullOrBlank()) {
+                if (song?.isLocalUpload == true) {
+                    toast("本地导入歌曲不支持此功能")
+                } else if (song == null || neteaseId.isNullOrBlank()) {
                     toast("这首歌没有网易云 ID")
                 } else {
                     runCatching {

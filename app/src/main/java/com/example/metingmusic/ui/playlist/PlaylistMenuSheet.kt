@@ -131,7 +131,12 @@ fun PlaylistMenuSheet(
             PlaylistMenuRow(
                 icon = Icons.AutoMirrored.Filled.OpenInNew,
                 title = "在网易云打开",
-                subtitle = "跳转到网易云网页版查看这张歌单",
+                subtitle = if (isLocal) {
+                    "本地创建的歌单不支持此功能"
+                } else {
+                    "跳转到网易云网页版查看这张歌单"
+                },
+                enabled = !isLocal,
                 onClick = {
                     onDismiss()
                     onOpenInNetease()

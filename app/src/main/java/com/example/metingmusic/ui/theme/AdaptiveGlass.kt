@@ -89,7 +89,7 @@ import kotlin.math.sign
  * 根节点在二级菜单打开期间把页面以 50% 分辨率录进 GraphicsLayer；每个玻璃菜单再
  * 截取自身背后的区域缩成 5×5 像素计算平均亮度，并按 Demo 公式驱动：
  * - 明亮背景：提高 brightness、降低 contrast、增强 blur → 深色文字；
- * - 暗背景：降低 brightness、减弱 blur → 白色文字。
+ * - 暗背景：不压暗到负值、保留背景透出 → 白色文字。
  * 同一套玻璃因此在亮色背景图、暗色背景图、封面和纯色页面上都能保持可读。
  */
 
@@ -103,6 +103,8 @@ internal class AdaptiveGlassHostState(
     var rootOriginOnScreen by mutableStateOf(Offset.Zero)
     var layerRevision by mutableIntStateOf(0)
         private set
+    var recordingGeneration by mutableIntStateOf(0)
+        private set
 
     fun markLayerRecorded() {
         layerRevision++
@@ -110,6 +112,9 @@ internal class AdaptiveGlassHostState(
 
     fun acquire() {
         activeRequests++
+        // 一个菜单替换另一个菜单时 activeRequests 可能净变化为 0，
+        // 但新弹层仍需强制录制一帧，不能复用上一个弹层的采样结果。
+        recordingGeneration++
     }
 
     fun release() {
@@ -123,6 +128,7 @@ internal val LocalAdaptiveGlassHost =
 private class AdaptiveLayerRecordGate {
     var frameCount = 0
     var hasRecorded = false
+    var recordedGeneration = -1
 }
 
 /** 应用根部的录制宿主；只有二级菜单打开时才录制，关闭时没有额外整屏开销。 */
@@ -136,6 +142,7 @@ internal fun AdaptiveGlassMenuHost(
     val state = remember(layer) { AdaptiveGlassHostState(layer) }
     val gate = remember(enabled) { AdaptiveLayerRecordGate() }
     val active = enabled && state.activeRequests > 0
+    val recordingGeneration = state.recordingGeneration
 
     Box(
         modifier = modifier
@@ -144,7 +151,11 @@ internal fun AdaptiveGlassMenuHost(
             .drawWithContent {
                 if (active) {
                     gate.frameCount++
-                    if (!gate.hasRecorded || gate.frameCount >= 30) {
+                    if (
+                        !gate.hasRecorded ||
+                        gate.recordedGeneration != recordingGeneration ||
+                        gate.frameCount >= 30
+                    ) {
                         val layerWidth = (size.width * state.layerScale)
                             .roundToInt()
                             .coerceAtLeast(1)
@@ -164,11 +175,13 @@ internal fun AdaptiveGlassMenuHost(
                         }
                         gate.frameCount = 0
                         gate.hasRecorded = true
+                        gate.recordedGeneration = recordingGeneration
                         state.markLayerRecorded()
                     }
                 } else {
                     gate.frameCount = 0
                     gate.hasRecorded = false
+                    gate.recordedGeneration = -1
                 }
                 drawContent()
             }
@@ -218,20 +231,31 @@ internal fun AdaptiveLiquidGlassSurface(
 
     LaunchedEffect(host) {
         var sampledRevision = -1
+        var sampledOrigin = Offset.Unspecified
+        var sampledSize = IntSize.Zero
         while (isActive) {
             val revision = host.layerRevision
-            if (revision > 0 && revision != sampledRevision) {
-                sampleAverageLuminance(host, originOnScreen, nodeSize)?.let { value ->
+            val origin = originOnScreen
+            val size = nodeSize
+            val needsSample = revision > 0 && (
+                revision != sampledRevision ||
+                    origin != sampledOrigin ||
+                    size != sampledSize
+                )
+            if (needsSample) {
+                sampleAverageLuminance(host, origin, size)?.let { value ->
                     // 量化到 5% 档位，避免背景细微变化频繁重建 RenderEffect。
                     averageLuminance = (value * 20f).roundToInt() / 20f
                     sampledRevision = revision
+                    sampledOrigin = origin
+                    sampledSize = size
                 }
             }
             delay(260)
         }
     }
 
-    val brightTarget = averageLuminance > 0.44f
+    val brightTarget = averageLuminance > 0.5f
     val targetForeground = if (brightTarget) Color.Black else Color.White
     val foreground by animateColorAsState(
         targetValue = targetForeground,
@@ -251,17 +275,17 @@ internal fun AdaptiveLiquidGlassSurface(
         // 表单控件会继续用 .copy(alpha = 0.7f) 等方式从这些槽位取值，
         // 因此这里放适合亮/暗玻璃的实色中性表面，而不是半透明前景色。
         val adaptiveSurface =
-            if (brightTarget) Color(0xFFF7F9FB) else Color(0xFF2D3B4C)
+            if (brightTarget) Color(0xFFFFFFFF) else Color(0xFF151A20)
         val adaptiveSurfaceVariant =
-            if (brightTarget) Color(0xFFD9DEE4) else Color(0xFF4B5D72)
+            if (brightTarget) Color(0xFFD9DEE4) else Color(0xFF343C46)
         val adaptiveSurfaceContainer =
-            if (brightTarget) Color(0xFFD5DBE1) else Color(0xFF3E5064)
+            if (brightTarget) Color(0xFFD5DBE1) else Color(0xFF293039)
         val adaptiveSurfaceHigh =
-            if (brightTarget) Color(0xFFE1E5EA) else Color(0xFF52667D)
+            if (brightTarget) Color(0xFFE1E5EA) else Color(0xFF39414B)
         val adaptiveSurfaceLow =
-            if (brightTarget) Color(0xFFE8ECF0) else Color(0xFF34465A)
+            if (brightTarget) Color(0xFFE8ECF0) else Color(0xFF20262D)
         val adaptiveSurfaceHighest =
-            if (brightTarget) Color(0xFFCCD3DA) else Color(0xFF586E87)
+            if (brightTarget) Color(0xFFCCD3DA) else Color(0xFF3E4752)
         baseScheme.copy(
             onSurface = foreground,
             onBackground = foreground,
@@ -323,20 +347,19 @@ private fun AdaptiveGlassBackdrop(
     cornerRadiusDp: Dp,
     modifier: Modifier
 ) {
-    // 保留 Demo 的非线性亮度曲线，但收敛暗部压暗幅度：
-    // 最低不再把背景压成纯黑，而是保留烟熏玻璃的蓝灰层次。
     val curve = (luminance * 2f - 1f).let { sign(it) * it * it }
     val brightness = if (curve > 0f) {
-        lerp(0.08f, 0.34f, curve)
+        lerp(0.1f, 0.5f, curve)
     } else {
-        // 暗背景也不再把 backdrop 压黑；只做极轻微降亮，靠烟熏散射层保留玻璃感。
-        lerp(0.08f, 0.01f, -curve)
+        // Demo 在暗部会降到 -0.2，导致深色页面像素被截断成纯黑；
+        // 这里只把亮度下限钳到 0，保持原玻璃叠层与背景透出效果。
+        lerp(0.1f, 0f, -curve).coerceAtLeast(0f)
     }
-    val contrast = if (curve > 0f) lerp(1f, 0.16f, curve) else 1f
+    val contrast = if (curve > 0f) lerp(1f, 0f, curve) else 1f
     val blurDp = if (curve > 0f) {
-        lerp(10f, 16f, curve)
+        lerp(8f, 16f, curve)
     } else {
-        lerp(10f, 8f, -curve)
+        lerp(8f, 2f, -curve)
     }
     val effectCache = remember { LiquidGlassEffectCache() }
 
@@ -398,7 +421,7 @@ private fun AdaptiveGlassMaterial(
             val stroke = 1.dp.toPx()
             val inset = 1.7.dp.toPx()
 
-            // 自适应底色：亮背景加白雾、暗背景加深，而不是固定主题表面色。
+            // 亮背景加白雾；暗背景仅保留无色透明薄雾，不压黑、不添加有色基底。
             drawRoundRect(
                 brush = Brush.verticalGradient(
                     colorStops = if (bright) {
@@ -408,12 +431,12 @@ private fun AdaptiveGlassMaterial(
                             1f to accent.copy(alpha = 0.045f)
                         )
                     } else {
-                        // 暗背景用有最低亮度的烟熏蓝灰玻璃，而不是透明黑色块。
-                        // 即使背景接近纯黑，面板也会保留约 60~100/255 的蓝灰散射层。
+                        // 保持上一版透明玻璃风格；仅去掉会压成黑块的黑色叠层，
+                        // 用无色薄雾保留玻璃边界与背景透出，不引入有色基底。
                         arrayOf(
-                            0f to Color(0xFF9DAFC4).copy(alpha = 0.55f),
-                            0.46f to Color(0xFF8296AE).copy(alpha = 0.55f),
-                            1f to Color(0xFF5C718A).copy(alpha = 0.58f)
+                            0f to Color.White.copy(alpha = 0.20f),
+                            0.52f to Color.White.copy(alpha = 0.14f),
+                            1f to Color.White.copy(alpha = 0.12f)
                         )
                     }
                 ),
@@ -424,7 +447,7 @@ private fun AdaptiveGlassMaterial(
             drawRect(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0f to Color.White.copy(alpha = if (bright) 0.30f else 0.20f),
+                        0f to Color.White.copy(alpha = if (bright) 0.30f else 0.18f),
                         0.45f to Color.White.copy(alpha = 0.05f),
                         1f to Color.Transparent
                     ),
@@ -437,10 +460,10 @@ private fun AdaptiveGlassMaterial(
             drawRoundRect(
                 brush = Brush.linearGradient(
                     colorStops = arrayOf(
-                        0f to Color.White.copy(alpha = if (bright) 0.78f else 0.70f),
+                        0f to Color.White.copy(alpha = if (bright) 0.78f else 0.58f),
                         0.35f to Color.White.copy(alpha = 0.22f),
                         0.68f to Color.White.copy(alpha = 0.04f),
-                        1f to Color.Black.copy(alpha = if (bright) 0.12f else 0.10f)
+                        1f to Color.Black.copy(alpha = if (bright) 0.14f else 0.32f)
                     ),
                     start = Offset.Zero,
                     end = Offset(size.width, size.height)
@@ -456,7 +479,7 @@ private fun AdaptiveGlassMaterial(
 
             drawRoundRect(
                 brush = Brush.verticalGradient(
-                    0f to Color.White.copy(alpha = if (bright) 0.44f else 0.34f),
+                    0f to Color.White.copy(alpha = if (bright) 0.44f else 0.30f),
                     0.42f to Color.White.copy(alpha = 0.03f),
                     1f to Color.Transparent
                 ),
@@ -496,6 +519,8 @@ private suspend fun sampleAverageLuminance(
     return try {
         val scale = host.layerScale
         val root = host.rootOriginOnScreen
+        // 弹层刚进入组合时坐标可能仍在屏幕外（例如 y == 屏幕高度）；
+        // 此时必须等待 onGloballyPositioned 更新，不能裁到边缘黑行并把亮度缓存为 0。
         val left = floor((nodeOriginOnScreen.x - root.x) * scale).toInt()
         val top = floor((nodeOriginOnScreen.y - root.y) * scale).toInt()
         val right = ceil(
@@ -505,10 +530,11 @@ private suspend fun sampleAverageLuminance(
             (nodeOriginOnScreen.y - root.y + nodeSize.height) * scale
         ).toInt()
 
-        val safeLeft = left.coerceIn(0, source.width - 1)
-        val safeTop = top.coerceIn(0, source.height - 1)
-        val safeRight = right.coerceIn(safeLeft + 1, source.width)
-        val safeBottom = bottom.coerceIn(safeTop + 1, source.height)
+        val safeLeft = left.coerceIn(0, source.width)
+        val safeTop = top.coerceIn(0, source.height)
+        val safeRight = right.coerceIn(0, source.width)
+        val safeBottom = bottom.coerceIn(0, source.height)
+        if (safeRight <= safeLeft || safeBottom <= safeTop) return null
 
         val canvas = AndroidCanvas(thumb)
         canvas.drawBitmap(
